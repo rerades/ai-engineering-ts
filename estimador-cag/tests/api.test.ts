@@ -63,6 +63,12 @@ test("una transcripción vacía es un 422 que señala body.transcription", async
   }
 });
 
+test("un JSON malformado es un 422 json_invalid, como en FastAPI", async () => {
+  const response = await makeApp().request("/api/v1/estimate", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{mal" });
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).detail[0].type, "json_invalid");
+});
+
 test("POST /api/v1/estimate/stream emite el texto a trozos y termina con el cuerpo de /estimate", async () => {
   const response = await post(makeApp(), "/api/v1/estimate/stream", "transcripción A");
   assert.equal(response.headers.get("content-type"), "text/event-stream");

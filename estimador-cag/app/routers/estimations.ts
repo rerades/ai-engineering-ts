@@ -1,5 +1,6 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import type { ZodError } from "zod";
 
@@ -103,7 +104,16 @@ export function estimationsRouter({ estimator, provider }: { estimator: Estimato
     created_at: new Date().toISOString(),
   });
 
-  return new OpenAPIHono({ defaultHook: fastApiValidationHook })
+  const router = new OpenAPIHono({ defaultHook: fastApiValidationHook });
+  // El validador de Hono lanza un 400 con el JSON malformado; FastAPI responde 422 json_invalid.
+  router.onError((error, c) => {
+    if (error instanceof HTTPException && error.status === 400) {
+      return c.json({ detail: [{ type: "json_invalid", loc: ["body"], msg: error.message }] }, 422);
+    }
+    throw error;
+  });
+
+  return router
     .openapi(estimateRoute, async (c) => {
       try {
         const completion = await estimator.generateEstimation(c.req.valid("json").transcription);
