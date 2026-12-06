@@ -78,8 +78,7 @@ const contextRoute = createRoute({
   responses: { 200: json(CAGContext, "Contexto CAG") },
 });
 
-/** Mismo formato que FastAPI: 422 con `detail` como lista de errores con `loc`, `msg` y `type`. */
-function validationHook(result: { success: true } | { success: false; error: ZodError; target: string }, c: Context) {
+function fastApiValidationHook(result: { success: true } | { success: false; error: ZodError; target: string }, c: Context) {
   if (result.success) return;
   const loc = result.target === "json" ? "body" : result.target;
   const detail = result.error.issues.map((issue) => ({
@@ -104,7 +103,7 @@ export function estimationsRouter({ estimator, provider }: { estimator: Estimato
     created_at: new Date().toISOString(),
   });
 
-  return new OpenAPIHono({ defaultHook: validationHook })
+  return new OpenAPIHono({ defaultHook: fastApiValidationHook })
     .openapi(estimateRoute, async (c) => {
       try {
         const completion = await estimator.generateEstimation(c.req.valid("json").transcription);

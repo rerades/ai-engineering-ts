@@ -3,7 +3,6 @@ import type { Completion, Provider, StreamItem } from "../app/services/providers
 export const FAKE_TEXT_PARTS = ["## Estimación", " de prueba"];
 export const FAILING_TRANSCRIPT = "boom";
 
-/** Proveedor sin red: cuenta las llamadas y falla con la transcripción "boom". */
 export class FakeProvider implements Provider {
   calls = 0;
 
