@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Estimador CAG</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; margin: 0; color: #222; display: grid; grid-template-columns: 22rem 1fr; min-height: 100vh; }
+    aside { background: #f4f4f6; padding: 1rem 1.2rem; border-right: 1px solid #ddd; overflow-y: auto; max-height: 100vh; position: sticky; top: 0; }
+    main { max-width: 860px; width: 100%; margin: 0 auto; padding: 1rem 1.5rem 2rem; display: flex; flex-direction: column; }
+    h1 { font-size: 1.6rem; }
+    aside h2 { font-size: 1.15rem; margin: .2rem 0; }
+    aside h3 { font-size: .95rem; margin: 1.2rem 0 .4rem; }
+    .caption { color: #666; font-size: .85rem; }
+    pre { white-space: pre-wrap; background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: .6rem; font-size: .78rem; max-height: 16rem; overflow-y: auto; }
+    details { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: .4rem .6rem; margin: .4rem 0; font-size: .85rem; }
+    summary { cursor: pointer; }
+    #metrics { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+    .metric { display: flex; flex-direction: column; }
+    .metric.wide { grid-column: span 2; }
+    .metric span { color: #666; font-size: .8rem; }
+    .metric strong { font-size: 1.15rem; font-weight: 500; overflow-wrap: anywhere; }
+    #messages { display: flex; flex-direction: column; gap: .8rem; margin-bottom: 1rem; }
+    .message { padding: .2rem 1rem; border-radius: 8px; overflow-x: auto; }
+    .message.user { background: #eef3ff; white-space: pre-wrap; padding: .8rem 1rem; }
+    .message.assistant { background: #f6f6f6; }
+    .message table { border-collapse: collapse; }
+    .message th, .message td { border: 1px solid #ccc; padding: .3rem .6rem; }
+    .error { color: #b00020; }
+    textarea { width: 100%; height: 200px; font: inherit; padding: .6rem; }
+    button { margin-top: .6rem; padding: .6rem 1.2rem; font: inherit; cursor: pointer; background: #ff4b4b; color: #fff; border: 0; border-radius: 6px; }
+    button:disabled { cursor: wait; opacity: .6; }
+    @media (max-width: 800px) { body { grid-template-columns: 1fr; } aside { position: static; max-height: none; border-right: 0; } }
+  </style>
+</head>
+<body>
+  <aside>
+    <h2>Contexto CAG</h2>
+    <p class="caption">Lo que recibe el modelo en cada llamada, además de tu transcripción.</p>
+    <h3>System prompt</h3>
+    <pre id="system-instructions"></pre>
+    <h3 id="examples-title">Estimaciones de ejemplo</h3>
+    <div id="examples"></div>
+    <details>
+      <summary>Prompt completo enviado al modelo</summary>
+      <pre id="system-prompt"></pre>
+    </details>
+    <hr>
+    <h3>Última llamada</h3>
+    <div id="metrics"><p class="caption">Aún no hay llamadas en esta sesión.</p></div>
+  </aside>
+
+  <main>
+    <h1>📋 Estimador de proyectos de software</h1>
+    <p class="caption">Pega la transcripción de una reunión con el cliente y recibe una estimación de esfuerzo.</p>
+    <div id="messages" aria-live="polite"></div>
+    <form id="form">
+      <label for="transcription">Transcripción de la reunión</label>
+      <textarea id="transcription" placeholder="Escribe o pega la transcripción de la reunión…"></textarea>
+      <button id="submit" type="submit">Enviar</button>
+      <p id="warning" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+  <script>
+    const API = "/api/v1";
+    const COST_DECIMALS = 5;
+
+    const $ = (id) => document.getElementById(id);
+    const markdown = (text) => DOMPurify.sanitize(marked.parse(text));
+
+    function addMessage(role) {
+      const element = document.createElement("div");
+      element.className = `message ${role}`;
+      $("messages").append(element);
+      return element;
+    }
+
+    async function loadContext() {
+      const context = await (await fetch(`${API}/context`)).json();
+      $("system-instructions").textContent = context.system_instructions;
+      $("system-prompt").textContent = context.system_prompt;
+      $("examples-title").textContent = `Estimaciones de ejemplo (${context.examples.length})`;
+      context.examples.forEach((example, index) => {
+        const details = document.createElement("details");
+        details.innerHTML = `<summary>Ejemplo ${index + 1}</summary>` +
+          markdown(`**Reunión:** ${example.meeting_summary}\n\n${example.estimation}`);
+        $("examples").append(details);
+      });
+    }
+
+    function renderMetrics(metrics) {
+      const cost = metrics.cost_usd == null ? "—" : `$${metrics.cost_usd.toFixed(COST_DECIMALS)}`;
+      const rows = [
+        ["Modelo", metrics.model, "wide"],
+        ["Tokens de entrada", metrics.input_tokens],
+        ["Tokens de salida", metrics.output_tokens],
+        ["Tiempo de respuesta", `${metrics.totalSeconds.toFixed(1)} s`],
+        ["Primer token", `${metrics.firstTokenSeconds.toFixed(1)} s`],
+        ["Coste", cost],
+        ["Caché", metrics.cached ? "hit" : "miss"],
+      ];
+      $("metrics").replaceChildren(...rows.map(([label, value, extra]) => {
+        const metric = document.createElement("div");
+        metric.className = `metric ${extra ?? ""}`;
+        metric.append(Object.assign(document.createElement("span"), { textContent: label }));
+        metric.append(Object.assign(document.createElement("strong"), { textContent: value }));
+        return metric;
+      }));
+    }
+
+    // EventSource solo hace GET, así que el SSE del POST se lee a mano: bloques separados por
+    // una línea en blanco, cada uno con "event: …" y "data: <JSON>".
+    async function* sseEvents(response) {
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buffer += value;
+        let end;
+        while ((end = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const event = /^event: (.*)$/m.exec(block)?.[1];
+          const data = /^data: (.*)$/m.exec(block)?.[1];
+          if (event && data) yield { event, data: JSON.parse(data) };
+        }
+      }
+    }
+
+    async function estimate(transcription, output) {
+      const started = performance.now();
+      const seconds = () => (performance.now() - started) / 1000;
+      const response = await fetch(`${API}/estimate/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcription }),
+      });
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail));
+      }
+      let text = "";
+      let firstTokenSeconds;
+      for await (const { event, data } of sseEvents(response)) {
+        if (event === "text") {
+          firstTokenSeconds ??= seconds();
+          text += data;
+          output.innerHTML = markdown(text);
+        } else if (event === "done") {
+          renderMetrics({ ...data, totalSeconds: seconds(), firstTokenSeconds });
+        } else if (event === "error") {
+          throw new Error(data.detail);
+        }
+      }
+    }
+
+    $("form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const transcription = $("transcription").value;
+      $("warning").textContent = "";
+      if (!transcription.trim()) {
+        $("warning").textContent = "Escribe o pega una transcripción antes de enviar.";
+        return;
+      }
+      $("transcription").value = "";
+      $("submit").disabled = true;
+      addMessage("user").textContent = transcription;
+      const output = addMessage("assistant");
+      try {
+        await estimate(transcription, output);
+      } catch (error) {
+        output.classList.add("error");
+        output.textContent = error.message;
+      } finally {
+        $("submit").disabled = false;
+      }
+    });
+
+    loadContext();
+  </script>
+</body>
+</html>
