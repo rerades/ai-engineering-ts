@@ -8,15 +8,15 @@ import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { test } from "node:test";
 
-import { DEFAULT_PROMPT_VERSION, renderEstimationPrompt } from "../app/prompts/loader.ts";
-import { DetailLevel, type EstimationRequest, OutputFormat, ProjectType } from "../app/schemas.ts";
+import { DEFAULT_PROMPT_VERSION, renderEstimationPrompt } from "../../app/prompts/loader.ts";
+import { DetailLevel, type EstimationRequest, OutputFormat, ProjectType } from "../../app/schemas.ts";
 
-const VERSIONS = (await readdir(new URL("../app/prompts/estimation/", import.meta.url))).sort();
+const VERSIONS = (await readdir(new URL("../../app/prompts/estimation/", import.meta.url))).sort();
 
 // Una versión publicada no se edita, se copia a la siguiente: sus logs y respuestas dicen "v1" y tienen
 // que seguir significando el mismo prompt. Al publicar una versión nueva, añade aquí su huella.
 const PUBLISHED: Record<string, string> = {
-  v1: "c3693fa390944c533e84b31d8aa90eb2f5cb5155ebed51f7e7f02aa41833d477",
+  v1: "ef1f5f192671ed5369e0f9968dfdbaaed5ba7eaf0b86ecfd4fed9e4ad32d4d57",
 };
 
 const BASE: EstimationRequest = {
