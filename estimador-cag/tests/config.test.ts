@@ -16,6 +16,12 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     apiKey: "sk-ant",
     baseUrl: undefined,
     appEnv: "development",
+    promptVersion: "v1",
     port: 8001,
   });
+});
+
+test("PROMPT_VERSION tiene que ser una carpeta vN", () => {
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", PROMPT_VERSION: "v2" }).promptVersion, "v2");
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", PROMPT_VERSION: "../../etc" }), /PROMPT_VERSION debe ser/);
 });

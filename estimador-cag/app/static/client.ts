@@ -5,7 +5,7 @@
  * Los tipos salen de app/schemas.ts, el mismo contrato que valida el servicio.
  */
 
-import type { CAGContext, DetailLevel, EstimationRequest, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
+import type { DetailLevel, EstimationRequest, EstimationResponse, OutputFormat, ProjectType, PromptPreview } from "../schemas.ts";
 
 declare const marked: { parse(markdown: string): string };
 declare const DOMPurify: { sanitize(html: string): string };
@@ -61,15 +61,21 @@ function errorMessage({ detail }: ErrorBody): string {
   return detail.map(({ loc, msg }) => `${loc.at(-1)}: ${msg}`).join("\n");
 }
 
-async function estimate(request: EstimationRequest): Promise<EstimationResponse> {
-  const response = await fetch(`${API}/estimate`, {
+async function post<T>(path: "/estimate" | "/prompt", request: EstimationRequest): Promise<T> {
+  const response = await fetch(`${API}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
   });
   const body: unknown = await response.json();
   if (!response.ok) throw new Error(errorMessage(body as ErrorBody));
-  return body as EstimationResponse;
+  return body as T;
+}
+
+async function showPrompt(request: EstimationRequest): Promise<void> {
+  const prompt = await post<PromptPreview>("/prompt", request);
+  $("prompt-user").textContent = prompt.user;
+  $("prompt-system").textContent = prompt.system;
 }
 
 function renderMetrics(rows: [label: string, value: string][]): void {
@@ -84,19 +90,6 @@ function renderMetrics(rows: [label: string, value: string][]): void {
   );
 }
 
-async function loadContext(): Promise<void> {
-  const context = (await (await fetch(`${API}/context`)).json()) as CAGContext;
-  $("system-instructions").textContent = context.system_instructions;
-  $("system-prompt").textContent = context.system_prompt;
-  $("examples-title").textContent = `Estimaciones de ejemplo (${context.examples.length})`;
-  context.examples.forEach((example, index) => {
-    const details = document.createElement("details");
-    details.innerHTML =
-      `<summary>Ejemplo ${index + 1}</summary>` + markdown(`**Reunión:** ${example.meeting_summary}\n\n${example.estimation}`);
-    $("examples").append(details);
-  });
-}
-
 // El evento submit solo llega si el navegador ya validó required, minlength y maxlength.
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -107,7 +100,9 @@ form.addEventListener("submit", async (event) => {
   result.className = "";
   result.textContent = "Estimando…";
   try {
-    const response = await estimate(readRequest());
+    const request = readRequest();
+    showPrompt(request).catch(console.error); // no llama al modelo: responde al instante
+    const response = await post<EstimationResponse>("/estimate", request);
     result.innerHTML = markdown(response.text);
     renderMetrics([
       ["Versión del prompt", response.prompt_version],
@@ -124,4 +119,3 @@ form.addEventListener("submit", async (event) => {
 fillSelect("project_type", PROJECT_TYPES);
 fillSelect("detail_level", DETAIL_LEVELS);
 fillSelect("output_format", OUTPUT_FORMATS);
-loadContext();

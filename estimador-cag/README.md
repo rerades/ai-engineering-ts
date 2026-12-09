@@ -2,23 +2,24 @@
 
 Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Genera estimaciones de proyectos de software a partir de un formulario: descripción del proyecto, tipo, nivel de detalle y formato de salida.
 
-Usa **CAG** (Cache-Augmented Generation): las estimaciones previas de `app/context/examples.ts` se inyectan en el system prompt de cada llamada como ejemplos *few-shot*.
+Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el system prompt de cada llamada como ejemplos *few-shot*. Los prompts viven en plantillas versionadas (`app/prompts/`), no en el código.
 
 ## Estructura
 
 | Ruta | Qué contiene |
 |---|---|
 | `app/server.ts` | Arranca el servidor HTTP con la configuración de `.env` |
-| `app/main.ts` | `createApp`: `GET /health`, `GET /` (chat), `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
+| `app/main.ts` | `createApp`: `GET /health`, `GET /` (formulario), `GET /client.js`, `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
 | `app/config.ts` | Lee y valida el entorno con zod |
-| `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResponse` y sus enums |
-| `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `GET /context` |
-| `app/services/llm-service.ts` | System prompt, prompt de usuario (`PROMPT_VERSION`), caché exact-match y una línea de log JSON por llamada |
+| `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResponse`, `PromptPreview` y sus enums |
+| `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
+| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match y una línea de log JSON por llamada |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`complete` y `stream`) |
-| `app/context/examples.ts` | Tres estimaciones históricas (ficticias), generadas desde `examples.py` |
-| `app/static/index.html` | Formulario, contexto CAG y métricas de la última llamada |
+| `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user }`, con Nunjucks (sintaxis Jinja2) |
+| `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
+| `app/static/index.html` | Formulario, prompt enviado y métricas de la última llamada |
 | `app/static/client.ts` | Lógica del formulario, tipada con `app/schemas.ts`. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
-| `tests/` | `node:test`. Los golden files de `tests/golden/` son el contrato de la versión Python |
+| `tests/` | `node:test`. `prompts.test.ts` prueba las plantillas; `tests/golden/` es el contrato de la versión Python |
 
 ## Puesta en marcha
 
@@ -27,10 +28,10 @@ Necesita Node 26, que ejecuta los `.ts` directamente, así que no hay paso de bu
 ```bash
 pnpm install
 cp .env.example .env    # pon tu clave de OpenRouter en OPENAI_API_KEY
-pnpm dev                # http://localhost:8000, con recarga al guardar
+pnpm dev                # http://localhost:8000, se reinicia al guardar cualquier fichero de app/, plantillas incluidas
 ```
 
-`.env` admite las mismas variables que la versión Python, más `PORT`. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
+`.env` admite las mismas variables que la versión Python, más `PORT` y `PROMPT_VERSION`. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
 
 | Proveedor | `.env` |
 |---|---|
@@ -63,7 +64,17 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `done` | El mismo JSON que `/estimate`. Es el último evento |
 | `error` | `{"detail": "Error llamando al LLM: …"}`, si el LLM falla a mitad |
 
+`POST /api/v1/prompt` recibe el mismo cuerpo y devuelve `{ prompt_version, system, user }`: el prompt que recibiría el modelo, sin llamarlo.
+
 Swagger UI está en `/docs`.
+
+## Prompts versionados
+
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v1`) elige cuál se usa, y la versión sale en cada respuesta y en cada log.
+
+Una versión publicada no se edita: se copia a la siguiente (`cp -r v1 v2`), se cambia la copia y se arranca con `PROMPT_VERSION=v2`. `tests/prompts.test.ts` guarda una huella de cada versión publicada y falla si alguien la modifica. Al publicar una versión nueva, añade su huella en `PUBLISHED`; el propio test te da el valor.
+
+Los tests de plantilla renderizan todas las combinaciones del formulario y comprueban que cada valor de cada campo tiene su rama, que la descripción llega sin escapar y que una variable que falta es un error. No dicen si el modelo sigue las instrucciones: eso se mide llamando al LLM.
 
 ## Caché y logs
 
@@ -80,7 +91,7 @@ Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
 ## Comprobaciones
 
 ```bash
-pnpm test         # caché, contrato de la API y system prompt, sin llamar a ningún LLM
+pnpm test         # caché, contrato de la API y plantillas, sin llamar a ningún LLM
 pnpm typecheck
 ```
 

@@ -24,15 +24,11 @@ export const EstimationResponse = z
   })
   .openapi("EstimationResponse");
 
-export const CAGContext = z
-  .object({
-    system_instructions: z.string(),
-    examples: z.array(z.object({ meeting_summary: z.string(), estimation: z.string() })),
-    system_prompt: z.string(),
-  })
-  .openapi("CAGContext");
+export const PromptPreview = z
+  .object({ prompt_version: z.string(), system: z.string(), user: z.string() })
+  .openapi("PromptPreview");
 
-export type CAGContext = z.infer<typeof CAGContext>;
+export type PromptPreview = z.infer<typeof PromptPreview>;
 export type ProjectType = z.infer<typeof ProjectType>;
 export type DetailLevel = z.infer<typeof DetailLevel>;
 export type OutputFormat = z.infer<typeof OutputFormat>;

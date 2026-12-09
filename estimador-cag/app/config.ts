@@ -11,6 +11,7 @@ const EnvSchema = z
     LLM_PROVIDER: z.enum(["openai", "anthropic"]).default("openai"),
     LLM_MODEL: z.string().default("gpt-4o-mini"),
     APP_ENV: z.string().default("development"),
+    PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v1"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
   })
   .transform((env, ctx) => {
@@ -32,6 +33,7 @@ const EnvSchema = z
       apiKey,
       baseUrl,
       appEnv: env.APP_ENV,
+      promptVersion: env.PROMPT_VERSION,
       port: env.PORT,
     };
   });

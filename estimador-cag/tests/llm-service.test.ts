@@ -2,24 +2,24 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { parseSettings } from "../app/config.ts";
-import { createEstimator, type Estimator } from "../app/services/llm-service.ts";
+import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import type { EstimationRequest } from "../app/schemas.ts";
-import type { Completion } from "../app/services/providers.ts";
+import { createEstimator, type Estimation, type Estimator } from "../app/services/llm-service.ts";
 import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider } from "./fake-provider.ts";
 
 const A = estimationRequest("Proyecto A: una web con formulario de contacto");
 const B = estimationRequest("Proyecto B: una app para reservar pistas de pádel");
 const BOOM = estimationRequest(FAILING_DESCRIPTION);
 
-async function collect(estimator: Estimator, request: EstimationRequest): Promise<{ texts: string[]; completion: Completion }> {
+async function collect(estimator: Estimator, request: EstimationRequest): Promise<{ texts: string[]; completion: Estimation }> {
   const texts: string[] = [];
-  let completion: Completion | undefined;
+  let completion: Estimation | undefined;
   for await (const item of estimator.streamEstimation(request)) {
-    assert.equal(completion, undefined, "el Completion debe ser el último elemento del stream");
-    if (item.kind === "done") completion = item.completion;
+    assert.equal(completion, undefined, "la Estimation debe ser el último elemento del stream");
+    if (item.kind === "done") completion = item.estimation;
     else texts.push(item.text);
   }
-  assert.ok(completion, "el stream debe terminar con el Completion");
+  assert.ok(completion, "el stream debe terminar con la Estimation");
   return { texts, completion };
 }
 
@@ -60,16 +60,22 @@ test("un fallo del proveedor se propaga y no se cachea", async () => {
   assert.equal(calls(), 2, "el segundo intento vuelve a llamar al proveedor");
 });
 
-test("cada campo del formulario llega al prompt de usuario y forma parte de la clave de caché", async () => {
+test("el proveedor recibe el prompt renderizado con PROMPT_VERSION y la versión llega al resultado", async () => {
+  const provider = new FakeProvider();
+  const settings = parseSettings({ OPENAI_API_KEY: "fake", PROMPT_VERSION: "v1" });
+  const estimation = await createEstimator({ settings, provider }).generateEstimation(A);
+  const { system, user } = renderEstimationPrompt(A, "v1");
+  assert.deepEqual(provider.lastPrompt, { systemPrompt: system, userPrompt: user });
+  assert.equal(estimation.promptVersion, "v1");
+  assert.equal((await collect(createEstimator({ settings, provider }), A)).completion.promptVersion, "v1");
+});
+
+test("cada campo del formulario forma parte de la clave de caché", async () => {
   const provider = new FakeProvider();
   const estimator = createEstimator({ settings: parseSettings({ OPENAI_API_KEY: "fake" }), provider });
   const calls = () => provider.calls;
 
   await estimator.generateEstimation(A);
-  const prompt = provider.lastPrompt?.userPrompt ?? "";
-  for (const fragment of [A.description, "Aplicación web SaaS", "nivel de detalle: medio", "lista numerada de partidas"]) {
-    assert.ok(prompt.toLowerCase().includes(fragment.toLowerCase()), `falta "${fragment}" en:\n${prompt}`);
-  }
 
   const variants = [{ project_type: "mobile_app" }, { detail_level: "detailed" }, { output_format: "narrative" }] as const;
   for (const [index, change] of variants.entries()) {

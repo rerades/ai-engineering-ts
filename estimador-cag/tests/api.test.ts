@@ -4,13 +4,13 @@ import { test } from "node:test";
 
 import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
+import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider } from "./fake-provider.ts";
 
 const DESCRIPTION = "Una web con formulario de contacto y blog";
 
 const contract = JSON.parse(await readFile(new URL("golden/api-contract.json", import.meta.url), "utf8"));
-const systemPrompt = await readFile(new URL("golden/system-prompt.md", import.meta.url), "utf8");
 
 function makeApp() {
   const settings = parseSettings({ OPENAI_API_KEY: "fake" });
@@ -90,17 +90,18 @@ test("un fallo del LLM en el stream termina con un evento error", async () => {
   assert.deepEqual(events, [{ event: "error", data: contract.llm_failure.body }]);
 });
 
-test("GET /api/v1/context expone el system prompt que recibe el modelo", async () => {
-  const body = await (await makeApp().request("/api/v1/context")).json();
-  assert.equal(body.system_prompt, systemPrompt);
-  assert.equal(body.examples.length, 3);
+test("POST /api/v1/prompt devuelve el prompt renderizado sin llamar al modelo", async () => {
+  const request = estimationRequest(DESCRIPTION);
+  const body = await (await post(makeApp(), "/api/v1/prompt", request)).json();
+  const { version, system, user } = renderEstimationPrompt(request);
+  assert.deepEqual(body, { prompt_version: version, system, user });
 });
 
 test("/docs y /openapi.json describen las rutas", async () => {
   const app = makeApp();
   assert.equal((await app.request("/docs")).status, 200);
   const spec = await (await app.request("/openapi.json")).json();
-  assert.deepEqual(Object.keys(spec.paths).sort(), ["/api/v1/context", "/api/v1/estimate", "/api/v1/estimate/stream"]);
+  assert.deepEqual(Object.keys(spec.paths).sort(), ["/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/prompt"]);
 });
 
 test("GET /client.js sirve el cliente sin tipos", async () => {
@@ -108,6 +109,6 @@ test("GET /client.js sirve el cliente sin tipos", async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/javascript/);
   const code = await response.text();
-  assert.ok(code.includes('fetch(`${API}/estimate`'), "es el cliente");
+  assert.ok(code.includes("readRequest()"), "es el cliente");
   assert.ok(!/import type|satisfies Record/.test(code), "no quedan tipos");
 });

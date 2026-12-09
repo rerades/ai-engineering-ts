@@ -37,15 +37,15 @@
 </head>
 <body>
   <aside>
-    <h2>Contexto CAG</h2>
-    <p class="caption">Lo que recibe el modelo en cada llamada, además de los datos del formulario.</p>
-    <h3>System prompt</h3>
-    <pre id="system-instructions"></pre>
-    <h3 id="examples-title">Estimaciones de ejemplo</h3>
-    <div id="examples"></div>
+    <h2>Prompt enviado</h2>
+    <p class="caption">Lo que recibe el modelo con los datos del formulario, renderizado desde <code>app/prompts/</code>.</p>
+    <details open>
+      <summary>User</summary>
+      <pre id="prompt-user">Aún no has estimado nada.</pre>
+    </details>
     <details>
-      <summary>Prompt completo enviado al modelo</summary>
-      <pre id="system-prompt"></pre>
+      <summary>System (instrucciones, formato, detalle y ejemplos)</summary>
+      <pre id="prompt-system"></pre>
     </details>
     <hr>
     <h3>Última llamada</h3>
