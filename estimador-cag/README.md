@@ -91,7 +91,7 @@ Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
 ## Comprobaciones
 
 ```bash
-pnpm test         # caché, contrato de la API y plantillas, sin llamar a ningún LLM
+pnpm test         # caché, contrato de la API, plantillas y lo que mandan los SDK por HTTP, sin llamar a ningún LLM
 pnpm typecheck
 ```
 
