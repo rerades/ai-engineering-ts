@@ -4,6 +4,10 @@ Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Gener
 
 Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el system prompt de cada llamada como ejemplos *few-shot*. Los prompts viven en plantillas versionadas (`app/prompts/`), no en el código.
 
+![Formulario de la sesión 4: descripción, tipo, detalle y formato; a la izquierda, el prompt enviado](docs/s04-formulario.gif)
+
+En la captura ([PNG](docs/s04-formulario.png)) el total (224 h) no cuadra con las fases (194 h). Es el fallo que mide el A/B de [Prompts versionados](#prompts-versionados) y que la validación de la salida, en el directo, tiene que impedir.
+
 ## Estructura
 
 | Ruta | Qué contiene |
@@ -15,11 +19,11 @@ Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el 
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
 | `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match y una línea de log JSON por llamada |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`complete` y `stream`) |
-| `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user }`, con Nunjucks (sintaxis Jinja2) |
+| `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
 | `app/static/index.html` | Formulario, prompt enviado y métricas de la última llamada |
 | `app/static/client.ts` | Lógica del formulario, tipada con `app/schemas.ts`. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
-| `tests/` | `node:test`. `prompts.test.ts` prueba las plantillas; `tests/golden/` es el contrato de la versión Python |
+| `tests/` | `node:test`. `tests/prompts/` prueba las plantillas (genéricas y una por versión); `tests/golden/` es el contrato de la versión Python |
 
 ## Puesta en marcha
 
@@ -29,7 +33,10 @@ Necesita Node 26, que ejecuta los `.ts` directamente, así que no hay paso de bu
 pnpm install
 cp .env.example .env    # pon tu clave de OpenRouter en OPENAI_API_KEY
 pnpm dev                # http://localhost:8000, se reinicia al guardar cualquier fichero de app/, plantillas incluidas
+pnpm test               # todos los tests, en menos de un segundo y sin llamar a ningún LLM
 ```
+
+Sin recarga: `pnpm start`. Otro puerto: `PORT=8001 pnpm start`. Solo los tests de plantillas: `node --test 'tests/prompts/*.test.ts'`.
 
 `.env` admite las mismas variables que la versión Python, más `PORT` y `PROMPT_VERSION`. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
 
