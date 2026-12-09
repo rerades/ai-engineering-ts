@@ -61,19 +61,42 @@ function errorMessage({ detail }: ErrorBody): string {
   return detail.map(({ loc, msg }) => `${loc.at(-1)}: ${msg}`).join("\n");
 }
 
-async function post<T>(path: "/estimate" | "/prompt", request: EstimationRequest): Promise<T> {
+async function post(path: "/estimate/stream" | "/prompt", request: EstimationRequest): Promise<Response> {
   const response = await fetch(`${API}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
   });
-  const body: unknown = await response.json();
-  if (!response.ok) throw new Error(errorMessage(body as ErrorBody));
-  return body as T;
+  if (!response.ok) throw new Error(errorMessage((await response.json()) as ErrorBody));
+  return response;
+}
+
+type SseEvent =
+  | { event: "text"; data: string }
+  | { event: "done"; data: EstimationResponse }
+  | { event: "error"; data: { detail: string } };
+
+// Cada evento SSE es un bloque "event: …\ndata: …" terminado en línea en blanco.
+async function* sseEvents(response: Response): AsyncGenerator<SseEvent> {
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += value;
+    let end;
+    while ((end = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const event = /^event: (.*)$/m.exec(block)?.[1];
+      const data = /^data: (.*)$/m.exec(block)?.[1];
+      if (event && data) yield { event, data: JSON.parse(data) } as SseEvent;
+    }
+  }
 }
 
 async function showPrompt(request: EstimationRequest): Promise<void> {
-  const prompt = await post<PromptPreview>("/prompt", request);
+  const prompt = (await (await post("/prompt", request)).json()) as PromptPreview;
   $("prompt-user").textContent = prompt.user;
   $("prompt-system").textContent = prompt.system;
 }
@@ -102,12 +125,23 @@ form.addEventListener("submit", async (event) => {
   try {
     const request = readRequest();
     showPrompt(request).catch(console.error); // no llama al modelo: responde al instante
-    const response = await post<EstimationResponse>("/estimate", request);
-    result.innerHTML = markdown(response.text);
-    renderMetrics([
-      ["Versión del prompt", response.prompt_version],
-      ["Tiempo de respuesta", `${((performance.now() - started) / 1000).toFixed(1)} s`],
-    ]);
+    const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
+    let text = "";
+    let firstToken = "";
+    for await (const { event, data } of sseEvents(await post("/estimate/stream", request))) {
+      if (event === "error") throw new Error(data.detail);
+      if (event === "text") {
+        firstToken ||= seconds();
+        text += data;
+        result.innerHTML = markdown(text);
+      } else {
+        renderMetrics([
+          ["Versión del prompt", data.prompt_version],
+          ["Primer token", firstToken || seconds()],
+          ["Tiempo de respuesta", seconds()],
+        ]);
+      }
+    }
   } catch (error) {
     result.className = "error";
     result.textContent = error instanceof Error ? error.message : String(error);

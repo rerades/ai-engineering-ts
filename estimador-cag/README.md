@@ -4,9 +4,9 @@ Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Gener
 
 Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el system prompt de cada llamada como ejemplos *few-shot*. Los prompts viven en plantillas versionadas (`app/prompts/`), no en el código.
 
-![Formulario de la sesión 4: descripción, tipo, detalle y formato; a la izquierda, el prompt enviado](docs/s04-formulario.gif)
+![Formulario de la sesión 4: la estimación llega por streaming; a la izquierda, el prompt enviado y las métricas de la llamada](docs/s04-formulario.gif)
 
-En la captura ([PNG](docs/s04-formulario.png)) el total (224 h) no cuadra con las fases (194 h). Es el fallo que mide el A/B de [Prompts versionados](#prompts-versionados) y que la validación de la salida, en el directo, tiene que impedir.
+La respuesta llega por streaming (`/estimate/stream`) y se pinta a medida que llega; la barra lateral muestra el primer token y el tiempo total ([PNG](docs/s04-formulario.png)). En esta captura el total cuadra (190 h), pero no siempre: en otra prueba las fases sumaban 194 h y el modelo dijo 224. Es el fallo que mide el A/B de [Prompts versionados](#prompts-versionados) y que la validación de la salida, en el directo, tiene que impedir.
 
 ## Estructura
 
@@ -89,13 +89,13 @@ Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por
 
 Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`.
 
-Una versión publicada no se edita: se copia a la siguiente (`cp -r v1 v2`), se cambia la copia y se arranca con `PROMPT_VERSION=v2`. `tests/prompts.test.ts` guarda una huella de cada versión publicada y falla si alguien la modifica. Al publicar una versión nueva, añade su huella en `PUBLISHED`; el propio test te da el valor.
+Una versión publicada no se edita: se copia a la siguiente (`cp -r v1 v2`), se cambia la copia y se arranca con `PROMPT_VERSION=v2`. `tests/prompts/templates.test.ts` guarda una huella de cada versión publicada y falla si alguien la modifica. Al publicar una versión nueva, añade su huella en `PUBLISHED`; el propio test te da el valor.
 
 Los tests de plantilla renderizan todas las combinaciones del formulario y comprueban que cada valor de cada campo tiene su rama, que la descripción llega sin escapar y que una variable que falta es un error. No dicen si el modelo sigue las instrucciones: eso se mide llamando al LLM.
 
 ## Caché y logs
 
-Una caché exact-match en memoria por `(proveedor, modelo, prompt de usuario)`, compartida entre `/estimate` y `/estimate/stream`. El prompt de usuario sale de los cuatro campos, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
+Una caché exact-match en memoria por `(proveedor, modelo, system, user)`, compartida entre `/estimate` y `/estimate/stream`. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
 
 Cada llamada escribe una línea JSON en stdout:
 
