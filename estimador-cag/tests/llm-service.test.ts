@@ -83,3 +83,10 @@ test("cada campo del formulario forma parte de la clave de caché", async () => 
     assert.equal(calls(), index + 2);
   }
 });
+
+test("una PROMPT_VERSION sin carpeta falla al arrancar, no en cada petición", () => {
+  assert.throws(
+    () => createEstimator({ settings: parseSettings({ OPENAI_API_KEY: "fake", PROMPT_VERSION: "v999" }), provider: new FakeProvider() }),
+    /PROMPT_VERSION=v999 no existe/,
+  );
+});

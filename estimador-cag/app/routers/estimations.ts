@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import type { ZodError } from "zod";
 
+import { PROMPT_VERSIONS } from "../prompts/loader.ts";
 import { EstimationRequest, EstimationResponse, PromptPreview } from "../schemas.ts";
 import { errorMessage, type Estimation, type Estimator } from "../services/llm-service.ts";
 
@@ -14,7 +15,17 @@ const ValidationError = z
   .openapi("ValidationError");
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({ content: { "application/json": { schema } }, description });
-const estimationBody = { body: { content: { "application/json": { schema: EstimationRequest } }, required: true } };
+const PromptVersionQuery = z.object({
+  prompt_version: z
+    .enum(PROMPT_VERSIONS as [string, ...string[]])
+    .optional()
+    .openapi({ description: "Versión del prompt (carpeta de app/prompts/estimation/). Sin ella, PROMPT_VERSION" }),
+});
+
+const estimationInput = {
+  query: PromptVersionQuery,
+  body: { content: { "application/json": { schema: EstimationRequest } }, required: true },
+};
 const llmErrors = {
   422: json(ValidationError, "La petición no cumple el esquema"),
   502: json(ErrorDetail, "Error llamando al LLM"),
@@ -24,7 +35,7 @@ const estimateRoute = createRoute({
   method: "post",
   path: "/estimate",
   tags: ["estimations"],
-  request: estimationBody,
+  request: estimationInput,
   responses: { 200: json(EstimationResponse, "Estimación generada"), ...llmErrors },
 });
 
@@ -35,7 +46,7 @@ const estimateStreamRoute = createRoute({
   description:
     "Server-Sent Events: un evento `text` por fragmento (string JSON) y un evento final `done` con el mismo cuerpo que /estimate. " +
     "Si el LLM falla a mitad, el último evento es `error` con `{detail}`.",
-  request: estimationBody,
+  request: estimationInput,
   responses: {
     200: { content: { "text/event-stream": { schema: z.string() } }, description: "Stream SSE de la estimación" },
     422: llmErrors[422],
@@ -47,7 +58,7 @@ const promptRoute = createRoute({
   path: "/prompt",
   tags: ["estimations"],
   description: "El prompt (system y user) que recibiría el modelo para esta petición, sin llamarlo.",
-  request: estimationBody,
+  request: estimationInput,
   responses: { 200: json(PromptPreview, "Prompt renderizado"), 422: llmErrors[422] },
 });
 
@@ -79,16 +90,17 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
   return router
     .openapi(estimateRoute, async (c) => {
       try {
-        return c.json(toResponse(await estimator.generateEstimation(c.req.valid("json"))), 200);
+        return c.json(toResponse(await estimator.generateEstimation(c.req.valid("json"), c.req.valid("query").prompt_version)), 200);
       } catch (error) {
         return c.json(llmError(error), 502);
       }
     })
     .openapi(estimateStreamRoute, (c) => {
       const request = c.req.valid("json");
+      const version = c.req.valid("query").prompt_version;
       return streamSSE(c, async (stream) => {
         try {
-          for await (const item of estimator.streamEstimation(request)) {
+          for await (const item of estimator.streamEstimation(request, version)) {
             if (stream.aborted) break; // cierra el generador y, con él, la llamada al proveedor
             if (item.kind === "text") await stream.writeSSE({ event: "text", data: JSON.stringify(item.text) });
             else await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
@@ -99,7 +111,7 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
       });
     })
     .openapi(promptRoute, (c) => {
-      const { version, system, user } = estimator.renderPrompt(c.req.valid("json"));
+      const { version, system, user } = estimator.renderPrompt(c.req.valid("json"), c.req.valid("query").prompt_version);
       return c.json({ prompt_version: version, system, user }, 200);
     });
 }

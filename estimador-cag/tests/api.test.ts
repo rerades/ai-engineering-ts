@@ -112,3 +112,33 @@ test("GET /client.js sirve el cliente sin tipos", async () => {
   assert.ok(code.includes("readRequest()"), "es el cliente");
   assert.ok(!/import type|satisfies Record/.test(code), "no quedan tipos");
 });
+
+test("?prompt_version elige la versión del prompt en /estimate, /estimate/stream y /prompt", async () => {
+  const app = makeApp();
+  const body = estimationRequest(DESCRIPTION);
+  assert.equal((await (await post(app, "/api/v1/estimate?prompt_version=v2", body)).json()).prompt_version, "v2");
+  assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v1", "sin query, PROMPT_VERSION");
+  const events = await sseEvents(await post(app, "/api/v1/estimate/stream?prompt_version=v2", body));
+  assert.deepEqual(events.at(-1)?.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v2" });
+  const prompt = await (await post(app, "/api/v1/prompt?prompt_version=v2", body)).json();
+  assert.equal(prompt.system, renderEstimationPrompt(body, "v2").system);
+});
+
+test("una prompt_version que no existe es un 422 que señala la query", async () => {
+  for (const version of ["v999", "../v1"]) {
+    const response = await post(makeApp(), `/api/v1/estimate?prompt_version=${encodeURIComponent(version)}`, estimationRequest(DESCRIPTION));
+    assert.equal(response.status, 422, version);
+    assert.deepEqual((await response.json()).detail[0].loc, ["query", "prompt_version"], version);
+  }
+});
+
+test("reference_projects es opcional, admite null y como mucho 5 proyectos", async () => {
+  const project = { name: "Web de autoescuela", hours: 180, summary: "Matrícula y pago online" };
+  for (const reference_projects of [undefined, null, [project]]) {
+    const response = await post(makeApp(), "/api/v1/estimate", { ...estimationRequest(DESCRIPTION), reference_projects });
+    assert.equal(response.status, 200, JSON.stringify(reference_projects));
+  }
+  const tooMany = await post(makeApp(), "/api/v1/estimate", { ...estimationRequest(DESCRIPTION), reference_projects: Array(6).fill(project) });
+  assert.equal(tooMany.status, 422);
+  assert.deepEqual((await tooMany.json()).detail[0].loc, ["body", "reference_projects"]);
+});

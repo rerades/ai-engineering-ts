@@ -16,7 +16,8 @@ const VERSIONS = (await readdir(new URL("../../app/prompts/estimation/", import.
 // Una versión publicada no se edita, se copia a la siguiente: sus logs y respuestas dicen "v1" y tienen
 // que seguir significando el mismo prompt. Al publicar una versión nueva, añade aquí su huella.
 const PUBLISHED: Record<string, string> = {
-  v1: "ef1f5f192671ed5369e0f9968dfdbaaed5ba7eaf0b86ecfd4fed9e4ad32d4d57",
+  v1: "ae34fb99072874d3efa4c1842b8dbe8cc06390773d91002ec174bcf9f628b152",
+  v2: "4f45d8303bb6a51f4d92fda617217bbce7d5026d76ef41fb61bb6a7dbb0dd145",
 };
 
 const BASE: EstimationRequest = {
@@ -26,14 +27,23 @@ const BASE: EstimationRequest = {
   output_format: "line_items",
 };
 
-// Todo lo que puede mandar el formulario: 4 × 3 × 3 = 36 combinaciones.
-const ALL_REQUESTS: EstimationRequest[] = ProjectType.options.flatMap((project_type) =>
-  DetailLevel.options.flatMap((detail_level) => OutputFormat.options.map((output_format) => ({ ...BASE, project_type, detail_level, output_format }))),
-);
+const REFERENCE_PROJECTS = [
+  { name: "Web de autoescuela", hours: 180, summary: "Matrícula y pago online" },
+  { name: "Portal de gimnasio", hours: 140, summary: "Reservas de clases y cuotas" },
+];
+
+// Todo lo que puede mandar el formulario (4 × 3 × 3 = 36 combinaciones), más una con proyectos de referencia
+// para que el {% for %} también entre en la huella.
+const ALL_REQUESTS: EstimationRequest[] = [
+  ...ProjectType.options.flatMap((project_type) =>
+    DetailLevel.options.flatMap((detail_level) => OutputFormat.options.map((output_format) => ({ ...BASE, project_type, detail_level, output_format }))),
+  ),
+  { ...BASE, reference_projects: REFERENCE_PROJECTS },
+];
 
 const fingerprint = (version: string) =>
   createHash("sha256")
-    .update(JSON.stringify(ALL_REQUESTS.map((request) => renderEstimationPrompt(request, version))))
+    .update(JSON.stringify(ALL_REQUESTS.map((request) => renderEstimationPrompt(request, version)).map(({ system, user }) => [system, user])))
     .digest("hex");
 
 test("hay al menos una versión y la de por defecto existe", () => {
@@ -41,7 +51,7 @@ test("hay al menos una versión y la de por defecto existe", () => {
 });
 
 for (const version of VERSIONS) {
-  test(`${version}: renderiza las 36 combinaciones sin restos de sintaxis de plantilla`, () => {
+  test(`${version}: renderiza todas las combinaciones sin restos de sintaxis de plantilla`, () => {
     for (const request of ALL_REQUESTS) {
       const { system, user } = renderEstimationPrompt(request, version);
       for (const text of [system, user]) {
@@ -78,6 +88,21 @@ for (const version of VERSIONS) {
     assert.ok(renderEstimationPrompt({ ...BASE, description }, version).user.includes(description));
   });
 
+  test(`${version}: los proyectos de referencia van dentro de <proyectos_referencia>, y sin ellos no hay bloque`, () => {
+    const block = /<proyectos_referencia>\n([\s\S]*)\n<\/proyectos_referencia>/.exec(
+      renderEstimationPrompt({ ...BASE, reference_projects: REFERENCE_PROJECTS }, version).user,
+    );
+    assert.deepEqual(
+      block?.[1]?.split("\n"),
+      REFERENCE_PROJECTS.map(({ name, hours, summary }) => `- ${name} (${hours} horas): ${summary}`),
+    );
+    const plain = renderEstimationPrompt(BASE, version).user;
+    assert.doesNotMatch(plain, /proyectos_referencia/);
+    for (const reference_projects of [null, []]) {
+      assert.equal(renderEstimationPrompt({ ...BASE, reference_projects }, version).user, plain, JSON.stringify(reference_projects));
+    }
+  });
+
   test(`${version}: una variable que falta es un error, no un hueco (StrictUndefined)`, () => {
     const { description: _, ...withoutDescription } = BASE;
     assert.throws(() => renderEstimationPrompt(withoutDescription as EstimationRequest, version), /undefined/);
@@ -93,4 +118,21 @@ test("las versiones publicadas no han cambiado", () => {
   for (const [version, expected] of Object.entries(PUBLISHED)) {
     assert.equal(fingerprint(version), expected, `${version} está publicada: copia la carpeta a la versión siguiente y cambia esa`);
   }
+});
+
+test("cada render emite prompt_rendered con la versión y un hash del contenido", (t) => {
+  const lines: string[] = [];
+  t.mock.method(process.stdout, "write", (line: string) => lines.push(line) > 0);
+  const v1 = renderEstimationPrompt(BASE, "v1");
+  const again = renderEstimationPrompt(BASE, "v1");
+  const v2 = renderEstimationPrompt(BASE, "v2");
+  t.mock.restoreAll();
+
+  assert.equal(again.hash, v1.hash, "mismo contenido, mismo hash");
+  assert.notEqual(v2.hash, v1.hash, "otro contenido, otro hash");
+  const events = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(
+    events.map(({ event, prompt_version, prompt_hash }) => ({ event, prompt_version, prompt_hash })),
+    [v1, again, v2].map(({ version, hash }) => ({ event: "prompt_rendered", prompt_version: version, prompt_hash: hash })),
+  );
 });

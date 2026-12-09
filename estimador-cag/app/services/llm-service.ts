@@ -1,5 +1,6 @@
 import type { Settings } from "../config.ts";
-import { type RenderedPrompt, renderEstimationPrompt } from "../prompts/loader.ts";
+import { log } from "../log.ts";
+import { PROMPT_VERSIONS, type RenderedPrompt, renderEstimationPrompt } from "../prompts/loader.ts";
 import type { EstimationRequest } from "../schemas.ts";
 import type { Completion, Provider } from "./providers.ts";
 
@@ -10,23 +11,23 @@ export type EstimationStreamItem = { readonly kind: "text"; readonly text: strin
 
 type Mode = "complete" | "stream";
 
+/** `version` elige la carpeta de app/prompts/estimation/; sin ella se usa PROMPT_VERSION. */
 export type Estimator = {
-  /** El prompt que recibiría el modelo para esta petición, con la versión configurada. */
-  renderPrompt(request: EstimationRequest): RenderedPrompt;
-  generateEstimation(request: EstimationRequest): Promise<Estimation>;
+  /** El prompt que recibiría el modelo para esta petición. */
+  renderPrompt(request: EstimationRequest, version?: string): RenderedPrompt;
+  generateEstimation(request: EstimationRequest, version?: string): Promise<Estimation>;
   /**
    * Emite el texto a trozos y, como último elemento, la Estimation con modelo y uso.
    * En un hit de caché el texto llega de una vez y no se llama al LLM.
    */
-  streamEstimation(request: EstimationRequest): AsyncGenerator<EstimationStreamItem>;
+  streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
 };
 
-function log(level: "info" | "error", event: string, fields: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify({ timestamp: new Date().toISOString(), level, event, ...fields })}\n`);
-}
-
 export function createEstimator({ settings, provider }: { settings: Settings; provider: Provider }): Estimator {
-  const renderPrompt = (request: EstimationRequest) => renderEstimationPrompt(request, settings.promptVersion);
+  if (!PROMPT_VERSIONS.includes(settings.promptVersion)) {
+    throw new Error(`PROMPT_VERSION=${settings.promptVersion} no existe; versiones: ${PROMPT_VERSIONS.join(", ")}`);
+  }
+  const renderPrompt = (request: EstimationRequest, version = settings.promptVersion) => renderEstimationPrompt(request, version);
 
   // Caché exact-match: [proveedor, modelo, system, user] serializado -> Estimation. El prompt renderizado
   // ya contiene la versión y los cuatro campos del formulario.
@@ -43,10 +44,11 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
 
   const elapsedMs = (started: number) => Math.round(performance.now() - started);
 
-  const logCall = (estimation: Estimation, started: number, mode: Mode) =>
+  const logCall = (estimation: Estimation, prompt: RenderedPrompt, started: number, mode: Mode) =>
     log("info", "llm_call", {
       mode,
-      prompt_version: estimation.promptVersion,
+      prompt_version: prompt.version,
+      prompt_hash: prompt.hash,
       provider: settings.llmProvider,
       model: estimation.model,
       input_tokens: estimation.inputTokens,
@@ -56,10 +58,11 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
       cache_hit: estimation.cached,
     });
 
-  const logFailure = (error: unknown, started: number, mode: Mode) =>
+  const logFailure = (error: unknown, prompt: RenderedPrompt, started: number, mode: Mode) =>
     log("error", "llm_call_failed", {
       mode,
-      prompt_version: settings.promptVersion,
+      prompt_version: prompt.version,
+      prompt_hash: prompt.hash,
       provider: settings.llmProvider,
       model: settings.llmModel,
       latency_ms: elapsedMs(started),
@@ -69,9 +72,9 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
   return {
     renderPrompt,
 
-    async generateEstimation(request) {
+    async generateEstimation(request, version) {
       const started = performance.now();
-      const prompt = renderPrompt(request);
+      const prompt = renderPrompt(request, version);
       const key = cacheKey(prompt);
       let estimation = cacheHit(key);
       if (!estimation) {
@@ -79,18 +82,18 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
           const completion = await provider.complete({ systemPrompt: prompt.system, userPrompt: prompt.user });
           estimation = { ...completion, promptVersion: prompt.version };
         } catch (error) {
-          logFailure(error, started, "complete");
+          logFailure(error, prompt, started, "complete");
           throw error;
         }
         cache.set(key, estimation);
       }
-      logCall(estimation, started, "complete");
+      logCall(estimation, prompt, started, "complete");
       return estimation;
     },
 
-    async *streamEstimation(request) {
+    async *streamEstimation(request, version) {
       const started = performance.now();
-      const prompt = renderPrompt(request);
+      const prompt = renderPrompt(request, version);
       const key = cacheKey(prompt);
       let estimation = cacheHit(key);
       if (estimation) {
@@ -103,12 +106,12 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
           }
           if (!estimation) throw new Error("El proveedor cerró el streaming sin el Completion final");
         } catch (error) {
-          logFailure(error, started, "stream");
+          logFailure(error, prompt, started, "stream");
           throw error;
         }
         cache.set(key, estimation);
       }
-      logCall(estimation, started, "stream");
+      logCall(estimation, prompt, started, "stream");
       yield { kind: "done", estimation };
     },
   };

@@ -53,6 +53,7 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `project_type` | `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline` |
 | `detail_level` | `summary`, `medium`, `detailed` |
 | `output_format` | `phases_table`, `line_items`, `narrative` |
+| `reference_projects` | Opcional (o `null`), hasta 5 `{ name, summary, hours }`: proyectos parecidos ya hechos, para calibrar las horas |
 
 `POST /api/v1/estimate` devuelve `{"text": "…", "prompt_version": "v1"}`. Modelo, tokens, coste y caché quedan en los logs. Si el LLM falla, responde 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
 
@@ -64,13 +65,22 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `done` | El mismo JSON que `/estimate`. Es el último evento |
 | `error` | `{"detail": "Error llamando al LLM: …"}`, si el LLM falla a mitad |
 
+Las tres rutas aceptan `?prompt_version=v2` para elegir la versión del prompt. Sin la query se usa `PROMPT_VERSION`, y una versión que no existe es un 422 con `loc: ["query", "prompt_version"]`.
+
 `POST /api/v1/prompt` recibe el mismo cuerpo y devuelve `{ prompt_version, system, user }`: el prompt que recibiría el modelo, sin llamarlo.
 
 Swagger UI está en `/docs`.
 
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v1`) elige cuál se usa, y la versión sale en cada respuesta y en cada log.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v1`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca.
+
+| Versión | Qué cambia |
+|---|---|
+| `v1` | Base |
+| `v2` | Una regla para cuadrar los números: sumar las partidas antes del total y cerrar la tabla por fases con una fila **Total** |
+
+Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`.
 
 Una versión publicada no se edita: se copia a la siguiente (`cp -r v1 v2`), se cambia la copia y se arranca con `PROMPT_VERSION=v2`. `tests/prompts.test.ts` guarda una huella de cada versión publicada y falla si alguien la modifica. Al publicar una versión nueva, añade su huella en `PUBLISHED`; el propio test te da el valor.
 
@@ -83,10 +93,16 @@ Una caché exact-match en memoria por `(proveedor, modelo, prompt de usuario)`, 
 Cada llamada escribe una línea JSON en stdout:
 
 ```json
-{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","prompt_version":"v1","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
+{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
 ```
 
 Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
+
+Cada render de plantilla escribe además un `prompt_rendered` con `prompt_version` y `prompt_hash`, los 16 primeros caracteres del sha256 de system + user. El mismo `prompt_hash` aparece en `llm_call`, así que en producción se puede saber qué prompt exacto produjo cada respuesta:
+
+```json
+{"timestamp":"2026-12-09T13:08:25.705Z","level":"info","event":"prompt_rendered","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","system_chars":3733,"user_chars":252}
+```
 
 ## Comprobaciones
 
