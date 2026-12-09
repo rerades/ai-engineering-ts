@@ -1,6 +1,6 @@
 # Estimador CAG (TypeScript)
 
-Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Genera estimaciones de proyectos de software a partir de la transcripción de una reunión con el cliente.
+Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Genera estimaciones de proyectos de software a partir de un formulario: descripción del proyecto, tipo, nivel de detalle y formato de salida.
 
 Usa **CAG** (Cache-Augmented Generation): las estimaciones previas de `app/context/examples.ts` se inyectan en el system prompt de cada llamada como ejemplos *few-shot*.
 
@@ -11,11 +11,13 @@ Usa **CAG** (Cache-Augmented Generation): las estimaciones previas de `app/conte
 | `app/server.ts` | Arranca el servidor HTTP con la configuración de `.env` |
 | `app/main.ts` | `createApp`: `GET /health`, `GET /` (chat), `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
 | `app/config.ts` | Lee y valida el entorno con zod |
-| `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE), `GET /context` y sus esquemas |
-| `app/services/llm-service.ts` | System prompt, caché exact-match y una línea de log JSON por llamada |
+| `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResponse` y sus enums |
+| `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `GET /context` |
+| `app/services/llm-service.ts` | System prompt, prompt de usuario (`PROMPT_VERSION`), caché exact-match y una línea de log JSON por llamada |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`complete` y `stream`) |
 | `app/context/examples.ts` | Tres estimaciones históricas (ficticias), generadas desde `examples.py` |
-| `app/static/index.html` | Chat con streaming, contexto CAG y métricas de la última llamada |
+| `app/static/index.html` | Formulario, contexto CAG y métricas de la última llamada |
+| `app/static/client.ts` | Lógica del formulario, tipada con `app/schemas.ts`. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
 | `tests/` | `node:test`. Los golden files de `tests/golden/` son el contrato de la versión Python |
 
 ## Puesta en marcha
@@ -41,10 +43,17 @@ pnpm dev                # http://localhost:8000, con recarga al guardar
 ```bash
 curl -X POST http://localhost:8000/api/v1/estimate \
   -H "Content-Type: application/json" \
-  -d '{"transcription": "El cliente necesita una landing page con formulario..."}'
+  -d '{"description": "El cliente necesita una landing page con formulario de contacto", "project_type": "web_saas", "detail_level": "medium", "output_format": "line_items"}'
 ```
 
-`POST /api/v1/estimate` devuelve el mismo JSON que la versión Python: `estimation`, `model`, `provider`, `input_tokens`, `output_tokens`, `cost_usd`, `cached` y `created_at`. Si el LLM falla, responde 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
+| Campo | Valores |
+|---|---|
+| `description` | 20 a 2000 caracteres |
+| `project_type` | `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline` |
+| `detail_level` | `summary`, `medium`, `detailed` |
+| `output_format` | `phases_table`, `line_items`, `narrative` |
+
+`POST /api/v1/estimate` devuelve `{"text": "…", "prompt_version": "v1"}`. Modelo, tokens, coste y caché quedan en los logs. Si el LLM falla, responde 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
 
 `POST /api/v1/estimate/stream` recibe el mismo cuerpo y responde con Server-Sent Events:
 
@@ -58,12 +67,12 @@ Swagger UI está en `/docs`.
 
 ## Caché y logs
 
-Igual que en Python: una caché exact-match en memoria por `(proveedor, modelo, transcripción)`, compartida entre `/estimate` y `/estimate/stream`. Un hit devuelve `cached: true` y `cost_usd: 0`. Se vacía al reiniciar.
+Una caché exact-match en memoria por `(proveedor, modelo, prompt de usuario)`, compartida entre `/estimate` y `/estimate/stream`. El prompt de usuario sale de los cuatro campos, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
 
 Cada llamada escribe una línea JSON en stdout:
 
 ```json
-{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
+{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","prompt_version":"v1","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
 ```
 
 Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
@@ -82,7 +91,7 @@ cd ../../ai-engineering/estimador-cag
 OPENAI_API_KEY=fake PYTHONPATH=. uv run python ../../ai-engineering-ts/estimador-cag/scripts/dump_python_contract.py
 ```
 
-Prueba real contra las dos versiones a la vez. Gasta tokens. Con la API Python en el 8000 y la TS en el 8001 (`PORT=8001 pnpm start`):
+Hasta que la versión Python tenga el formulario de la sesión 4, este script y el golden `api-contract.json` solo valen para la sesión 3. Prueba real contra las dos versiones a la vez. Gasta tokens. Con la API Python en el 8000 y la TS en el 8001 (`PORT=8001 pnpm start`):
 
 ```bash
 node scripts/compare-live.ts http://127.0.0.1:8000 http://127.0.0.1:8001 ../fixtures/transcripcion-01.md

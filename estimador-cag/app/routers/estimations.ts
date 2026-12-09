@@ -4,43 +4,16 @@ import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import type { ZodError } from "zod";
 
-import type { ProviderName } from "../config.ts";
 import { ESTIMATION_EXAMPLES } from "../context/examples.ts";
-import { buildSystemPrompt, errorMessage, type Estimator, SYSTEM_INSTRUCTIONS } from "../services/llm-service.ts";
+import { CAGContext, EstimationRequest, EstimationResponse } from "../schemas.ts";
+import { buildSystemPrompt, errorMessage, type Estimator, PROMPT_VERSION, SYSTEM_INSTRUCTIONS } from "../services/llm-service.ts";
 import type { Completion } from "../services/providers.ts";
-
-const MIN_TRANSCRIPTION_LENGTH = 1;
-
-const EstimationRequest = z.object({
-  transcription: z.string().min(MIN_TRANSCRIPTION_LENGTH).openapi({ description: "Transcripción de la reunión con el cliente" }),
-});
-
-const EstimationResponse = z
-  .object({
-    estimation: z.string(),
-    model: z.string(),
-    provider: z.string(),
-    input_tokens: z.number().int(),
-    output_tokens: z.number().int(),
-    cost_usd: z.number().nullable().openapi({ description: "Coste real cobrado por OpenRouter (usage.cost)" }),
-    cached: z.boolean().openapi({ description: "True si la respuesta salió de la caché exact-match, sin llamar al LLM" }),
-    created_at: z.iso.datetime(),
-  })
-  .openapi("EstimationResponse");
 
 const ErrorDetail = z.object({ detail: z.string() }).openapi("ErrorDetail");
 
 const ValidationError = z
   .object({ detail: z.array(z.object({ type: z.string(), loc: z.array(z.union([z.string(), z.number()])), msg: z.string() })) })
   .openapi("ValidationError");
-
-const CAGContext = z
-  .object({
-    system_instructions: z.string(),
-    examples: z.array(z.object({ meeting_summary: z.string(), estimation: z.string() })),
-    system_prompt: z.string(),
-  })
-  .openapi("CAGContext");
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({ content: { "application/json": { schema } }, description });
 const estimationBody = { body: { content: { "application/json": { schema: EstimationRequest } }, required: true } };
@@ -90,19 +63,10 @@ function fastApiValidationHook(result: { success: true } | { success: false; err
   return c.json({ detail }, 422);
 }
 
-export function estimationsRouter({ estimator, provider }: { estimator: Estimator; provider: ProviderName }) {
+export function estimationsRouter({ estimator }: { estimator: Estimator }) {
   const llmError = (error: unknown) => ({ detail: `Error llamando al LLM: ${errorMessage(error)}` });
 
-  const toResponse = (completion: Completion): z.infer<typeof EstimationResponse> => ({
-    estimation: completion.text,
-    model: completion.model,
-    provider,
-    input_tokens: completion.inputTokens,
-    output_tokens: completion.outputTokens,
-    cost_usd: completion.costUsd,
-    cached: completion.cached,
-    created_at: new Date().toISOString(),
-  });
+  const toResponse = (completion: Completion): EstimationResponse => ({ text: completion.text, prompt_version: PROMPT_VERSION });
 
   const router = new OpenAPIHono({ defaultHook: fastApiValidationHook });
   // El validador de Hono lanza un 400 con el JSON malformado; FastAPI responde 422 json_invalid.
@@ -116,17 +80,17 @@ export function estimationsRouter({ estimator, provider }: { estimator: Estimato
   return router
     .openapi(estimateRoute, async (c) => {
       try {
-        const completion = await estimator.generateEstimation(c.req.valid("json").transcription);
+        const completion = await estimator.generateEstimation(c.req.valid("json"));
         return c.json(toResponse(completion), 200);
       } catch (error) {
         return c.json(llmError(error), 502);
       }
     })
     .openapi(estimateStreamRoute, (c) => {
-      const { transcription } = c.req.valid("json");
+      const request = c.req.valid("json");
       return streamSSE(c, async (stream) => {
         try {
-          for await (const item of estimator.streamEstimation(transcription)) {
+          for await (const item of estimator.streamEstimation(request)) {
             if (stream.aborted) break; // cierra el generador y, con él, la llamada al proveedor
             if (item.kind === "text") await stream.writeSSE({ event: "text", data: JSON.stringify(item.text) });
             else await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.completion)) });
