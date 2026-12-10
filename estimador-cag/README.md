@@ -1,22 +1,29 @@
 # Estimador CAG (TypeScript)
 
-Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Genera estimaciones de proyectos de software a partir de la transcripción de una reunión con el cliente.
+Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Genera estimaciones de proyectos de software a partir de un formulario: descripción del proyecto, tipo, nivel de detalle y formato de salida.
 
-Usa **CAG** (Cache-Augmented Generation): las estimaciones previas de `app/context/examples.ts` se inyectan en el system prompt de cada llamada como ejemplos *few-shot*.
+Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el system prompt de cada llamada como ejemplos *few-shot*. Los prompts viven en plantillas versionadas (`app/prompts/`), no en el código.
+
+![Formulario de la sesión 4: la estimación llega por streaming; a la izquierda, el prompt enviado y las métricas de la llamada](docs/s04-formulario.gif)
+
+La respuesta llega por streaming (`/estimate/stream`) y se pinta a medida que llega; la barra lateral muestra el primer token y el tiempo total ([PNG](docs/s04-formulario.png)). En esta captura el total cuadra (190 h), pero no siempre: en otra prueba las fases sumaban 194 h y el modelo dijo 224. Es el fallo que mide el A/B de [Prompts versionados](#prompts-versionados) y que la validación de la salida, en el directo, tiene que impedir.
 
 ## Estructura
 
 | Ruta | Qué contiene |
 |---|---|
 | `app/server.ts` | Arranca el servidor HTTP con la configuración de `.env` |
-| `app/main.ts` | `createApp`: `GET /health`, `GET /` (chat), `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
+| `app/main.ts` | `createApp`: `GET /health`, `GET /` (formulario), `GET /client.js`, `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
 | `app/config.ts` | Lee y valida el entorno con zod |
-| `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE), `GET /context` y sus esquemas |
-| `app/services/llm-service.ts` | System prompt, caché exact-match y una línea de log JSON por llamada |
+| `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResponse`, `PromptPreview` y sus enums |
+| `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
+| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match y una línea de log JSON por llamada |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`complete` y `stream`) |
-| `app/context/examples.ts` | Tres estimaciones históricas (ficticias), generadas desde `examples.py` |
-| `app/static/index.html` | Chat con streaming, contexto CAG y métricas de la última llamada |
-| `tests/` | `node:test`. Los golden files de `tests/golden/` son el contrato de la versión Python |
+| `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
+| `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
+| `app/static/index.html` | Formulario, prompt enviado y métricas de la última llamada |
+| `app/static/client.ts` | Lógica del formulario, tipada con `app/schemas.ts`. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
+| `tests/` | `node:test`. `tests/prompts/` prueba las plantillas (genéricas y una por versión); `tests/golden/` es el contrato de la versión Python |
 
 ## Puesta en marcha
 
@@ -25,10 +32,13 @@ Necesita Node 26, que ejecuta los `.ts` directamente, así que no hay paso de bu
 ```bash
 pnpm install
 cp .env.example .env    # pon tu clave de OpenRouter en OPENAI_API_KEY
-pnpm dev                # http://localhost:8000, con recarga al guardar
+pnpm dev                # http://localhost:8000, se reinicia al guardar cualquier fichero de app/, plantillas incluidas
+pnpm test               # todos los tests, en menos de un segundo y sin llamar a ningún LLM
 ```
 
-`.env` admite las mismas variables que la versión Python, más `PORT`. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
+Sin recarga: `pnpm start`. Otro puerto: `PORT=8001 pnpm start`. Solo los tests de plantillas: `node --test 'tests/prompts/*.test.ts'`.
+
+`.env` admite las mismas variables que la versión Python, más `PORT` y `PROMPT_VERSION`. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
 
 | Proveedor | `.env` |
 |---|---|
@@ -41,10 +51,18 @@ pnpm dev                # http://localhost:8000, con recarga al guardar
 ```bash
 curl -X POST http://localhost:8000/api/v1/estimate \
   -H "Content-Type: application/json" \
-  -d '{"transcription": "El cliente necesita una landing page con formulario..."}'
+  -d '{"description": "El cliente necesita una landing page con formulario de contacto", "project_type": "web_saas", "detail_level": "medium", "output_format": "line_items"}'
 ```
 
-`POST /api/v1/estimate` devuelve el mismo JSON que la versión Python: `estimation`, `model`, `provider`, `input_tokens`, `output_tokens`, `cost_usd`, `cached` y `created_at`. Si el LLM falla, responde 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
+| Campo | Valores |
+|---|---|
+| `description` | 20 a 2000 caracteres |
+| `project_type` | `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline` |
+| `detail_level` | `summary`, `medium`, `detailed` |
+| `output_format` | `phases_table`, `line_items`, `narrative` |
+| `reference_projects` | Opcional (o `null`), hasta 5 `{ name, summary, hours }`: proyectos parecidos ya hechos, para calibrar las horas |
+
+`POST /api/v1/estimate` devuelve `{"text": "…", "prompt_version": "v1"}`. Modelo, tokens, coste y caché quedan en los logs. Si el LLM falla, responde 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
 
 `POST /api/v1/estimate/stream` recibe el mismo cuerpo y responde con Server-Sent Events:
 
@@ -54,24 +72,49 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `done` | El mismo JSON que `/estimate`. Es el último evento |
 | `error` | `{"detail": "Error llamando al LLM: …"}`, si el LLM falla a mitad |
 
+Las tres rutas aceptan `?prompt_version=v2` para elegir la versión del prompt. Sin la query se usa `PROMPT_VERSION`, y una versión que no existe es un 422 con `loc: ["query", "prompt_version"]`.
+
+`POST /api/v1/prompt` recibe el mismo cuerpo y devuelve `{ prompt_version, system, user }`: el prompt que recibiría el modelo, sin llamarlo.
+
 Swagger UI está en `/docs`.
+
+## Prompts versionados
+
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v1`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca.
+
+| Versión | Qué cambia |
+|---|---|
+| `v1` | Base |
+| `v2` | Una regla para cuadrar los números: sumar las partidas antes del total y cerrar la tabla por fases con una fila **Total** |
+
+Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`.
+
+Una versión publicada no se edita: se copia a la siguiente (`cp -r v1 v2`), se cambia la copia y se arranca con `PROMPT_VERSION=v2`. `tests/prompts/templates.test.ts` guarda una huella de cada versión publicada y falla si alguien la modifica. Al publicar una versión nueva, añade su huella en `PUBLISHED`; el propio test te da el valor.
+
+Los tests de plantilla renderizan todas las combinaciones del formulario y comprueban que cada valor de cada campo tiene su rama, que la descripción llega sin escapar y que una variable que falta es un error. No dicen si el modelo sigue las instrucciones: eso se mide llamando al LLM.
 
 ## Caché y logs
 
-Igual que en Python: una caché exact-match en memoria por `(proveedor, modelo, transcripción)`, compartida entre `/estimate` y `/estimate/stream`. Un hit devuelve `cached: true` y `cost_usd: 0`. Se vacía al reiniciar.
+Una caché exact-match en memoria por `(proveedor, modelo, system, user)`, compartida entre `/estimate` y `/estimate/stream`. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
 
 Cada llamada escribe una línea JSON en stdout:
 
 ```json
-{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
+{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
 ```
 
 Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
 
+Cada render de plantilla escribe además un `prompt_rendered` con `prompt_version` y `prompt_hash`, los 16 primeros caracteres del sha256 de system + user. El mismo `prompt_hash` aparece en `llm_call`, así que en producción se puede saber qué prompt exacto produjo cada respuesta:
+
+```json
+{"timestamp":"2026-12-09T13:08:25.705Z","level":"info","event":"prompt_rendered","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","system_chars":3733,"user_chars":252}
+```
+
 ## Comprobaciones
 
 ```bash
-pnpm test         # caché, contrato de la API y system prompt, sin llamar a ningún LLM
+pnpm test         # caché, contrato de la API, plantillas y lo que mandan los SDK por HTTP, sin llamar a ningún LLM
 pnpm typecheck
 ```
 
@@ -82,7 +125,7 @@ cd ../../ai-engineering/estimador-cag
 OPENAI_API_KEY=fake PYTHONPATH=. uv run python ../../ai-engineering-ts/estimador-cag/scripts/dump_python_contract.py
 ```
 
-Prueba real contra las dos versiones a la vez. Gasta tokens. Con la API Python en el 8000 y la TS en el 8001 (`PORT=8001 pnpm start`):
+Hasta que la versión Python tenga el formulario de la sesión 4, este script y el golden `api-contract.json` solo valen para la sesión 3. Prueba real contra las dos versiones a la vez. Gasta tokens. Con la API Python en el 8000 y la TS en el 8001 (`PORT=8001 pnpm start`):
 
 ```bash
 node scripts/compare-live.ts http://127.0.0.1:8000 http://127.0.0.1:8001 ../fixtures/transcripcion-01.md

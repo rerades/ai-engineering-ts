@@ -93,6 +93,12 @@
   .block { border: 1px solid var(--line); background: var(--water); padding: .5rem .8rem; margin-top: .4rem; display: flex; justify-content: space-between; gap: 1rem; }
   .block span:last-child { color: var(--soft); white-space: nowrap; }
   .block.user { background: var(--bg); border-style: dashed; }
+  .tpl { border: 1px solid var(--line); background: var(--water); padding: .5rem .8rem; margin-top: .4rem; }
+  .tpl p { margin: .2rem 0 0; font-size: .95rem; max-width: none; }
+  .tpl.user { background: var(--bg); border-style: dashed; }
+  .tpl.changed { border: 2px solid var(--new); }
+  .tpl.changed strong { color: var(--new); }
+  #tplBlocks { margin-top: 1rem; }
 
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-top: 1rem; }
   .two > div { background: var(--water); padding: 1rem 1.2rem; }
@@ -143,7 +149,7 @@
   <a href="#s1">1. Llamar al modelo</a>
   <a href="#s2">2. CAG</a>
   <a href="#s3">3. Wrapper</a>
-  <a href="#s4">4. Próxima</a>
+  <a href="#s4">4. Prompts</a>
 </div></nav>
 
 <main class="wrap">
@@ -381,27 +387,105 @@
 
 <section id="s4"><div class="cols">
   <div>
-    <p class="date">Sesión 4, 15 de diciembre. Contenido publicado, clase pendiente</p>
-    <h2>Lo próximo es pasar del chat a un producto</h2>
-    <p class="lead">Hoy entra texto libre y sale texto libre. La sesión 4 pone forma a los dos extremos, para que el programa pueda comprobar lo que recibe y lo que devuelve. Nada de esto está todavía en el código.</p>
+    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho, clase pendiente</p>
+    <h2>El prompt sale del código y el usuario deja de escribirlo</h2>
+    <p class="lead">Hasta la sesión 3, el usuario escribía lo que quería y el prompt era un texto dentro de <code>llm-service.ts</code>. Ahora un formulario produce cuatro campos con tipo, y el prompt vive en plantillas con versión que se rellenan con esos campos.</p>
+
+    <h3>Un formulario da mejor producto que una caja de texto</h3>
+    <p>El estimador solo sabe hacer una cosa, y se puede describir con cuatro campos: la descripción, el tipo de proyecto, el nivel de detalle y el formato. Con una caja de texto, el usuario tiene que adivinar qué pedir, y el prompt tiene que adivinar qué ha pedido. Con un formulario, cualquier petición válida se puede expresar y una inválida no llega al modelo: son 36 combinaciones y todas se pueden probar.</p>
+    <figure>
+      <figcaption>El contrato, en <a href="https://github.com/rerades/ai-engineering-ts/blob/2332157/estimador-cag/app/schemas.ts#L19-L32"><code>schemas.ts</code></a>. El servidor lo usa para validar y el navegador, para los tipos</figcaption>
+<pre><code>export const EstimationRequest = z.object({
+  description: z.string().min(20).max(2000),
+  project_type: ProjectType,     // mobile_app, web_saas, internal_tool, data_pipeline
+  detail_level: DetailLevel,     // summary, medium, detailed
+  output_format: OutputFormat,   // phases_table, line_items, narrative
+  reference_projects: z.array(ReferenceProject).max(5).nullish(),
+});</code></pre>
+    </figure>
+    <p>El cliente importa solo los tipos. Las etiquetas de cada lista desplegable se declaran con <a href="https://github.com/rerades/ai-engineering-ts/blob/2332157/estimador-cag/app/static/client.ts#L18-L23"><code>satisfies Record&lt;ProjectType, string&gt;</code></a>: si el servidor añade un tipo de proyecto y el cliente no le pone etiqueta, el proyecto no compila.</p>
+
+    <h3>Una plantilla con un loader es más fácil de mantener</h3>
+    <p>Un prompt escrito dentro del código mezcla dos cosas que cambian por motivos distintos. En archivos <code>.j2</code> se lee como un documento, se revisa en un diff y se puede editar sin tocar TypeScript. El loader es el único sitio que sabe dónde están las plantillas y cómo se rellenan. Expone una sola función, <a href="https://github.com/rerades/ai-engineering-ts/blob/2332157/estimador-cag/app/prompts/loader.ts#L38-L44"><code>renderEstimationPrompt(request, version)</code></a>, que devuelve <code>{ version, system, user, hash }</code>.</p>
+    <div class="try">
+      <p>Prueba: cambia el formulario y mira qué parte del prompt cambia</p>
+      <div class="row">
+        <label>Versión<select id="tplVersion"><option>v1</option><option>v2</option></select></label>
+        <label>Formato<select id="tplFormat"><option value="phases_table">Tabla por fases</option><option value="line_items" selected>Partidas</option><option value="narrative">Narrativo</option></select></label>
+        <label>Detalle<select id="tplDetail"><option value="summary">Resumen</option><option value="medium" selected>Medio</option><option value="detailed">Detallado</option></select></label>
+      </div>
+      <div id="tplBlocks" aria-live="polite"></div>
+      <p class="soft">Bloques del <code>system.j2</code> y el <code>user.j2</code> reales, en orden. En magenta, lo que ha cambiado con tu último cambio.</p>
+    </div>
+    <p>El motor es Nunjucks, que usa la sintaxis de Jinja2. Se parece mucho, pero no es igual, y tres diferencias han dado guerra:</p>
     <div class="table"><table>
-      <thead><tr><th>Idea</th><th>Hoy</th><th>Con la sesión 4</th></tr></thead>
+      <thead><tr><th>Qué</th><th>Jinja2</th><th>Nunjucks</th></tr></thead>
       <tbody>
-        <tr><th>Formulario</th><td>Una caja de texto. Quien la usa tiene que saber qué pedir.</td><td>Campos cerrados: tipo de proyecto, nivel de detalle y formato.</td></tr>
-        <tr><th>Plantillas de prompt</th><td>El prompt es un texto dentro de <code>llm-service.ts</code>.</td><td>El prompt está en archivos propios con versión, <code>v1</code> y <code>v2</code>. Se puede comparar, probar y deshacer.</td></tr>
-        <tr><th>Salida estructurada</th><td>Markdown. Para obtener el total hay que buscarlo en el texto.</td><td>Un JSON con fases, semanas y coste. El programa suma y rechaza un total que no cuadra.</td></tr>
-        <tr><th>Guardrails</th><td>Solo se comprueba que el texto no esté vacío.</td><td>Filtros antes y después del modelo: instrucciones maliciosas, datos personales o peticiones que no son de software.</td></tr>
-        <tr><th>Caché semántica</th><td>Una coma de más y se vuelve a pagar.</td><td>Reconoce peticiones con el mismo significado aunque cambien las palabras.</td></tr>
+        <tr><th>Escapar HTML</th><td>Desactivado por defecto.</td><td>Activado por defecto. Sin <code>autoescape: false</code>, unas comillas en la descripción llegarían al modelo como <code>&amp;quot;</code>.</td></tr>
+        <tr><th>Variable que falta</th><td><code>StrictUndefined</code> falla siempre.</td><td><code>throwOnUndefined</code> falla en <code>{{ x }}</code>, pero no en <code>{% if x %}</code>. Una errata en una condición hace que esa rama no salga nunca, sin ningún error.</td></tr>
+        <tr><th>Lista vacía</th><td>Cuenta como falsa.</td><td><code>[]</code> cuenta como verdadera. Hace falta <code>{% if reference_projects | length %}</code>.</td></tr>
       </tbody></table></div>
-    <h3>Una forma correcta no garantiza un contenido correcto</h3>
-    <p>Si pides estimar la reforma de un baño, el modelo puede devolver un JSON perfecto con fases de diseño, desarrollo y QA. Los campos son válidos y la suma cuadra, pero la respuesta no tiene sentido. El esquema comprueba la forma. Los guardrails comprueban el contenido.</p>
-    <h3>Por dónde empezar</h3>
-    <p>El ejercicio previo vence el 13 de diciembre: el formulario, las plantillas con versión y tres tests que no llaman al modelo. En este repositorio, <code>zod</code> hace el papel de Pydantic y ya está instalado.</p>
+    <p>El orden también importa. Con las instrucciones de formato antes de los ejemplos, gpt-4o-mini copiaba el formato de lista de los ejemplos aunque se le pidiera texto narrativo. Cuando esas instrucciones pasaron a ir detrás, las respetó.</p>
+
+    <h3>Versionar un prompt: una carpeta que no se vuelve a tocar</h3>
+    <p>Cada versión es una carpeta: <code>prompts/estimation/v1/</code>, <code>v2/</code>. La versión sale en cada respuesta (<code>prompt_version</code>) y en cada línea de log. Por eso la convención no es opcional: si editas <code>v1</code> después de publicarla, el "v1" de los logs de ayer ya no significa el mismo prompt que el de hoy, y no puedes comparar versiones ni volver atrás. Una versión publicada se copia a la siguiente y se cambia la copia.</p>
+    <p>La regla la vigila un test. <a href="https://github.com/rerades/ai-engineering-ts/blob/2332157/estimador-cag/tests/prompts/templates.test.ts#L18-L21"><code>templates.test.ts</code></a> guarda una huella sha256 de cada versión publicada, y si alguien la modifica, falla con el mensaje "v1 está publicada: copia la carpeta a la versión siguiente y cambia esa".</p>
+    <p><code>v2</code> cambia una sola cosa respecto a <code>v1</code>: pide sumar las partidas antes de dar el total. Así la comparación mide solo eso. Se elige por petición con <code>?prompt_version=v2</code>, y la versión por defecto la fija <code>PROMPT_VERSION</code>.</p>
+    <div class="table"><table>
+      <thead><tr><th>Versión</th><th>¿El total coincide con la suma de las partidas?</th></tr></thead>
+      <tbody>
+        <tr><th>v1</th><td>0 de 2. Dice 350 h cuando suman 290, y 352 cuando suman 302.</td></tr>
+        <tr><th>v2</th><td>1 de 2. Acierta 300 h y la otra vez vuelve a decir 352 cuando suman 302.</td></tr>
+      </tbody></table></div>
+    <p class="soft">Llamadas reales con gpt-4o-mini, nivel detallado y formato de partidas. Con dos llamadas por versión no se puede sacar una conclusión firme, pero apunta a que un prompt no basta para que el modelo sume bien.</p>
+    <p>Cada render escribe <code>prompt_rendered</code> con la versión y un hash del prompt exacto, y el mismo <code>prompt_hash</code> aparece en <code>llm_call</code>. En producción, eso dice qué prompt produjo cada respuesta.</p>
+    <figure>
+      <figcaption>Dos líneas del mismo render, recortadas</figcaption>
+<pre><code>{"event":"prompt_rendered","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774"}
+{"event":"llm_call","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","cost_usd":0.00034275}</code></pre>
+    </figure>
+
+    <h3>Qué cubre un test de plantilla y qué no</h3>
+    <p>Un test de plantilla renderiza y lee texto: no llama al modelo y tarda milisegundos. Sirve para comprobar que el prompt dice lo que debe. No sirve para comprobar que el modelo le hace caso.</p>
+    <div class="table"><table>
+      <thead><tr><th>Cubre</th><th>No cubre</th></tr></thead>
+      <tbody>
+        <tr><td>Las 36 combinaciones del formulario se renderizan sin error.</td><td>Que el modelo respete el formato. Con <code>narrative</code> llegó a devolver una lista.</td></tr>
+        <tr><td>Cada valor de cada campo tiene su propia rama: <code>phases_table</code> pide las columnas y <code>narrative</code> no.</td><td>Que el total cuadre. En una prueba, las fases sumaban 194 h y el modelo dijo 224.</td></tr>
+        <tr><td>La descripción llega exacta dentro de <code>&lt;descripcion&gt;</code>, sin escapar.</td><td>Que las horas sean razonables para ese proyecto.</td></tr>
+        <tr><td>Una variable que falta o una versión que no existe dan error.</td><td>Que el modelo ignore una instrucción escondida en la descripción.</td></tr>
+        <tr><td>Las versiones publicadas no han cambiado.</td><td>Si <code>v2</code> es mejor que <code>v1</code>. Eso se mide llamando al modelo.</td></tr>
+      </tbody></table></div>
+    <p>Un test también hay que probarlo. El primer test de ramas pasaba con una errata metida a propósito en <code>narrative</code>: la rama salía vacía, pero vacía seguía siendo distinta de las otras dos. Ahora cada valor se compara también con un valor que no tiene rama.</p>
+    <p>Hay otro test más cerca de la red: un servidor local hace de OpenAI y de Anthropic, y comprueba que el SDK envía <code>system</code> y <code>user</code> como mensajes separados.</p>
+
+    <h3>Lo que queda para el directo</h3>
+    <div class="table"><table>
+      <thead><tr><th>Idea</th><th>Hoy</th><th>Con la clase</th></tr></thead>
+      <tbody>
+        <tr><th>Salida estructurada</th><td>Markdown. Para encontrar el total hay que buscarlo en el texto.</td><td>Un JSON con fases, horas y coste. El programa suma y rechaza un total que no cuadra.</td></tr>
+        <tr><th>Guardrails</th><td>Solo se valida la forma de la petición.</td><td>Filtros antes y después del modelo: instrucciones maliciosas, datos personales o peticiones que no son de software.</td></tr>
+        <tr><th>Caché semántica</th><td>Exact-match: una coma de más y se vuelve a pagar.</td><td>Reconoce peticiones con el mismo significado aunque cambien las palabras.</td></tr>
+      </tbody></table></div>
+    <p>Una forma correcta no garantiza un contenido correcto. Si pides estimar la reforma de un baño, el modelo puede devolver un JSON perfecto con fases de diseño, desarrollo y QA. El esquema comprueba la forma; los guardrails, el contenido.</p>
+
+    <h3>En qué se separa este repositorio de la clase</h3>
+    <div class="table"><table>
+      <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
+      <tbody>
+        <tr><th>Esquema</th><td>Pydantic.</td><td>zod. El mismo esquema da los tipos del cliente.</td></tr>
+        <tr><th>Plantillas</th><td>Jinja2.</td><td>Nunjucks, con las diferencias de arriba.</td></tr>
+        <tr><th>Formulario</th><td><code>st.form</code> de Streamlit.</td><td>Un <code>&lt;form&gt;</code> HTML y <code>client.ts</code>. El servidor le quita los tipos al servirlo, sin paso de build.</td></tr>
+        <tr><th>Logs</th><td>structlog.</td><td>Una función de cuatro líneas que escribe JSON.</td></tr>
+      </tbody></table></div>
+
     <h3>Compruébalo</h3>
-    <details><summary>¿Qué riesgo tiene una caché semántica demasiado permisiva?</summary>
-      <p>Devolver la respuesta de otro proyecto. "App con login, chat y notificaciones" y "app con login, chat y pagos" se parecen mucho, pero no cuestan lo mismo.</p></details>
-    <details><summary>¿Por qué se guarda en la caché después de validar?</summary>
-      <p>Porque una respuesta mala guardada se repetiría a todo el que preguntara lo mismo.</p></details>
+    <details><summary>En la sesión 3, el system prompt no hacía falta en la clave de la caché. ¿Por qué ahora sí?</summary>
+      <p>Porque ahora cambia con cada petición: depende del formato, del nivel de detalle y de la versión que pidas en la query. La clave es el prompt ya renderizado, así que dos versiones nunca comparten respuesta.</p></details>
+    <details><summary>Corriges una errata en <code>v1</code> ya publicada. ¿Qué se rompe?</summary>
+      <p>Los logs y las respuestas que dicen "v1" pasan a referirse a dos prompts distintos. El test de huellas falla y te pide crear <code>v2</code>.</p></details>
+    <details><summary>Todos los tests de plantilla pasan. ¿Puedes publicar?</summary>
+      <p>Sabes que el prompt dice lo que querías. No sabes si el modelo le hace caso. Antes de publicar, unas cuantas llamadas reales y, cuando llegue la salida estructurada, una validación en código.</p></details>
   </div>
   <aside class="map" data-session="4"></aside>
 </div></section>
@@ -418,38 +502,39 @@
 
   // Mapa: piezas en el orden en que las recorre una petición. `from` es la sesión en que
   // aparecen y `until` la última en que siguen. Para una sesión nueva, añade aquí sus piezas.
-  // Los enlaces apuntan al commit que describe esta página.
-  const CODE = "https://github.com/rerades/ai-engineering-ts/blob/b2e489d/estimador-cag/app/";
-  const PENDING_FROM = 4;
+  // Los enlaces apuntan al commit con el código de cada sesión. `todo` marca lo que aún no está construido.
+  const commitFor = (session) => (session >= 4 ? "2332157" : "b2e489d");
+  const codeUrl = (session, file) => `https://github.com/rerades/ai-engineering-ts/blob/${commitFor(session)}/estimador-cag/app/${file}`;
   const PIECES = [
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
     { name: "Chat", text: "Envía la reunión y pinta la respuesta", file: "static/index.html", from: 3, until: 3 },
-    { name: "Formulario", text: "Campos cerrados en lugar de texto libre", from: 4 },
+    { name: "Formulario", text: "Cuatro campos con tipo, el mismo esquema que el servidor", file: "static/client.ts", from: 4 },
     { name: "Algo que estima", text: "Aún no existe", from: 0, until: 0 },
     { name: "Router", text: "Comprueba la petición", file: "routers/estimations.ts", from: 2 },
-    { name: "Guardrails de entrada", text: "Rechazan lo que no se debe estimar", from: 4 },
-    { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí", file: "services/llm-service.ts", from: 3, until: 3 },
-    { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4 },
+    { name: "Guardrails de entrada", text: "Rechazan lo que no se debe estimar", from: 4, todo: true },
+    { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4 },
+    { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí", file: "services/llm-service.ts", from: 3 },
+    { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4, todo: true },
     { name: "System prompt", text: "Instrucciones y tres ejemplos", file: "services/llm-service.ts", from: 2, until: 3 },
-    { name: "Plantilla de prompt", text: "Archivos con versión", from: 4 },
     { name: "Llamada a la API", text: "Mensajes, temperatura y límite", file: "services/providers.ts", from: 1, until: 2 },
     { name: "Proveedor", text: "OpenAI o Anthropic, con la misma interfaz", file: "services/providers.ts", from: 3 },
     { name: "Modelo", text: "Lee el texto y escribe la respuesta", from: 1 },
-    { name: "Validación", text: "Comprueba la forma, la suma y el contenido", from: 4 },
+    { name: "Validación", text: "Comprueba la forma, la suma y el contenido", from: 4, todo: true },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];
   for (const map of document.querySelectorAll(".map")) {
     const session = Number(map.dataset.session);
-    const pending = session >= PENDING_FROM;
-    const items = PIECES.filter((p) => p.from <= session && session <= (p.until ?? Infinity)).map((p) => {
+    const pieces = PIECES.filter((p) => p.from <= session && session <= (p.until ?? Infinity));
+    const items = pieces.map((p) => {
       const isNew = p.from === session && session > 0;
-      const item = el("li", { className: isNew ? `new${pending ? " todo" : ""}` : "" }, el("strong", { textContent: p.name }), p.text);
-      if (p.file) item.append(el("br"), el("a", { href: CODE + p.file, textContent: p.file }));
+      const item = el("li", { className: isNew ? `new${p.todo ? " todo" : ""}` : "" }, el("strong", { textContent: p.name }), p.text);
+      if (p.file) item.append(el("br"), el("a", { href: codeUrl(session, p.file), textContent: p.file }));
       return item;
     });
     map.append(el("h3", { textContent: "El recorrido de una petición" }), el("ol", {}, ...items));
-    if (session > 0) map.append(el("p", { className: "soft", textContent: pending ? "En magenta y con línea discontinua, lo que falta por construir." : "En magenta, lo que añade esta sesión." }));
+    const legend = pieces.some((p) => p.todo) ? "En magenta, lo que añade esta sesión. Con línea discontinua, lo que se construye en clase." : "En magenta, lo que añade esta sesión.";
+    if (session > 0) map.append(el("p", { className: "soft", textContent: legend }));
   }
 
   // En móvil las tablas se apilan y cada celda lleva el título de su columna.
@@ -523,6 +608,47 @@
     $("log").append(el("div", { className: hit ? "hit" : "", textContent: JSON.stringify({ event: "llm_call", model, cost_usd: cost, cache_hit: hit }) }));
     $("cacheTotal").textContent = `${hit ? "Sale de la caché." : "Se llama al modelo."} Peticiones: ${sent}. Llamadas al modelo: ${cache.size}. Gasto: ${decimal(spent, 5)} $.`;
   });
+
+  // Plantilla: bloques de system.j2 y user.j2 en 2332157, en el orden en que llegan al modelo
+  const TPL = {
+    rules: "Rol de estimador senior, tarifa de 50 €/h, equipo y duración, supuestos si falta información, la descripción del cliente se trata como datos.",
+    sumRule: "Antes de escribir el total, suma las horas de las partidas una a una. El total de horas es esa suma, y el coste total, esas horas por 50 €.",
+    examples: "Tres estimaciones: pipeline de ventas (148 h), herramienta para una gestoría (154 h) y app para una cooperativa (268 h). Para calibrar horas, no el formato.",
+    format: {
+      phases_table: {
+        v1: "Una tabla Markdown con una fila por fase y las columnas Fase, Horas y Coste (€), cerrada con una fila de total. Debajo de la tabla, el equipo recomendado y la duración.",
+        v2: "Una tabla Markdown con una fila por fase y las columnas Fase, Horas y Coste (€). La última fila es **Total**, con la suma de las horas y de los costes. Debajo de la tabla, el equipo recomendado y la duración.",
+      },
+      line_items: "Una lista numerada de partidas, cada una con sus horas y su coste entre paréntesis. Después, en negrita, el total, el equipo recomendado y la duración.",
+      narrative: "Texto en párrafos, sin tablas ni listas, como se leería en una propuesta para el cliente. Las horas y los costes van dentro del texto, y el último párrafo da el total, el equipo recomendado y la duración.",
+    },
+    detail: {
+      summary: "Resumen: entre 3 y 5 bloques de trabajo, sin desglose interno.",
+      medium: "Medio: entre 5 y 8 tareas, las que pondría un jefe de proyecto en la propuesta.",
+      detailed: "Detallado: entre 8 y 15 tareas agrupadas en fases (diseño, desarrollo, integraciones, testing y despliegue). Para cada fase, indica los supuestos en los que se basa. Termina con los riesgos principales.",
+    },
+  };
+  let previous = {};
+  const drawTemplate = () => {
+    const version = $("tplVersion").value;
+    const format = TPL.format[$("tplFormat").value];
+    const blocks = [
+      ["system · Reglas", TPL.rules],
+      ...(version === "v2" ? [["system · Regla nueva de v2", TPL.sumRule]] : []),
+      ["system · Ejemplos (examples.j2)", TPL.examples],
+      ["system · Formato de salida", typeof format === "string" ? format : format[version]],
+      ["system · Nivel de detalle", TPL.detail[$("tplDetail").value]],
+      ["user · Tipo de proyecto y <descripcion>…</descripcion>", "Lo que escribe el cliente, literal."],
+    ];
+    const first = Object.keys(previous).length === 0;
+    $("tplBlocks").replaceChildren(...blocks.map(([name, text]) => {
+      const changed = !first && previous[name] !== text;
+      return el("div", { className: `tpl${name.startsWith("user") ? " user" : ""}${changed ? " changed" : ""}` }, el("strong", { textContent: name }), el("p", { textContent: text }));
+    }), el("p", { className: "soft", textContent: `prompt_version: ${version}` }));
+    previous = Object.fromEntries(blocks);
+  };
+  for (const id of ["tplVersion", "tplFormat", "tplDetail"]) $(id).addEventListener("change", drawTemplate);
+  drawTemplate();
 
   // Streaming
   const FIRST_MS = 1000, TOTAL_MS = 6000;

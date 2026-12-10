@@ -1,69 +1,68 @@
 import type { Settings } from "../config.ts";
-import { ESTIMATION_EXAMPLES } from "../context/examples.ts";
-import type { Completion, Provider, StreamItem } from "./providers.ts";
+import { log } from "../log.ts";
+import { PROMPT_VERSIONS, type RenderedPrompt, renderEstimationPrompt } from "../prompts/loader.ts";
+import type { EstimationRequest } from "../schemas.ts";
+import type { Completion, Provider } from "./providers.ts";
 
-export const SYSTEM_INSTRUCTIONS = `Eres un estimador de proyectos de software con más de 15 años de experiencia.
-Recibes la transcripción de una reunión con un cliente y generas una estimación de esfuerzo.
+/** Un Completion más la versión del prompt que lo generó. */
+export type Estimation = Completion & { readonly promptVersion: string };
 
-Reglas:
-- Básate en las estimaciones previas de referencia: imita su formato y mantén horas coherentes con ellas.
-- Desglosa en tareas con horas y coste (tarifa 50 €/h). El total debe ser la suma exacta de las tareas.
-- Indica equipo recomendado y duración estimada.
-- Si la transcripción no da información suficiente, indica qué supuestos has hecho.
-- Responde solo con la estimación, en Markdown y en español.`;
-
-export function buildSystemPrompt(): string {
-  const examples = ESTIMATION_EXAMPLES.map(
-    (example, index) => `### Ejemplo ${index + 1}\n**Reunión:** ${example.meetingSummary}\n\n${example.estimation}`,
-  ).join("\n\n");
-  return `${SYSTEM_INSTRUCTIONS}\n\n## Estimaciones previas de referencia\n\n${examples}`;
-}
+export type EstimationStreamItem = { readonly kind: "text"; readonly text: string } | { readonly kind: "done"; readonly estimation: Estimation };
 
 type Mode = "complete" | "stream";
 
+/** `version` elige la carpeta de app/prompts/estimation/; sin ella se usa PROMPT_VERSION. */
 export type Estimator = {
-  generateEstimation(transcript: string): Promise<Completion>;
+  /** El prompt que recibiría el modelo para esta petición. */
+  renderPrompt(request: EstimationRequest, version?: string): RenderedPrompt;
+  generateEstimation(request: EstimationRequest, version?: string): Promise<Estimation>;
   /**
-   * Emite el texto a trozos y, como último elemento, el Completion con modelo y uso.
+   * Emite el texto a trozos y, como último elemento, la Estimation con modelo y uso.
    * En un hit de caché el texto llega de una vez y no se llama al LLM.
    */
-  streamEstimation(transcript: string): AsyncGenerator<StreamItem>;
+  streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
 };
 
-function log(level: "info" | "error", event: string, fields: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify({ timestamp: new Date().toISOString(), level, event, ...fields })}\n`);
-}
-
 export function createEstimator({ settings, provider }: { settings: Settings; provider: Provider }): Estimator {
-  // Caché exact-match: [proveedor, modelo, transcripción] serializado -> Completion.
-  // ponytail: en memoria y sin límite, una por proceso; pasar a LRU con tamaño o a Redis si crece o hay que compartirla.
-  const cache = new Map<string, Completion>();
+  if (!PROMPT_VERSIONS.includes(settings.promptVersion)) {
+    throw new Error(`PROMPT_VERSION=${settings.promptVersion} no existe; versiones: ${PROMPT_VERSIONS.join(", ")}`);
+  }
+  const renderPrompt = (request: EstimationRequest, version = settings.promptVersion) => renderEstimationPrompt(request, version);
 
-  const cacheKey = (transcript: string) => JSON.stringify([settings.llmProvider, settings.llmModel, transcript]);
+  // Caché exact-match: [proveedor, modelo, system, user] serializado -> Estimation. El prompt renderizado
+  // ya contiene la versión y los cuatro campos del formulario.
+  // ponytail: en memoria y sin límite, una por proceso; pasar a LRU con tamaño o a Redis si crece o hay que compartirla.
+  const cache = new Map<string, Estimation>();
+
+  const cacheKey = ({ system, user }: RenderedPrompt) => JSON.stringify([settings.llmProvider, settings.llmModel, system, user]);
 
   // Los tokens describen la respuesta guardada; el coste es el de esta llamada, que no hizo ninguna.
-  const cacheHit = (key: string): Completion | undefined => {
-    const completion = cache.get(key);
-    return completion && { ...completion, cached: true, costUsd: 0 };
+  const cacheHit = (key: string): Estimation | undefined => {
+    const estimation = cache.get(key);
+    return estimation && { ...estimation, cached: true, costUsd: 0 };
   };
 
   const elapsedMs = (started: number) => Math.round(performance.now() - started);
 
-  const logCall = (completion: Completion, started: number, mode: Mode) =>
+  const logCall = (estimation: Estimation, prompt: RenderedPrompt, started: number, mode: Mode) =>
     log("info", "llm_call", {
       mode,
+      prompt_version: prompt.version,
+      prompt_hash: prompt.hash,
       provider: settings.llmProvider,
-      model: completion.model,
-      input_tokens: completion.inputTokens,
-      output_tokens: completion.outputTokens,
-      cost_usd: completion.costUsd,
+      model: estimation.model,
+      input_tokens: estimation.inputTokens,
+      output_tokens: estimation.outputTokens,
+      cost_usd: estimation.costUsd,
       latency_ms: elapsedMs(started),
-      cache_hit: completion.cached,
+      cache_hit: estimation.cached,
     });
 
-  const logFailure = (error: unknown, started: number, mode: Mode) =>
+  const logFailure = (error: unknown, prompt: RenderedPrompt, started: number, mode: Mode) =>
     log("error", "llm_call_failed", {
       mode,
+      prompt_version: prompt.version,
+      prompt_hash: prompt.hash,
       provider: settings.llmProvider,
       model: settings.llmModel,
       latency_ms: elapsedMs(started),
@@ -71,44 +70,49 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
     });
 
   return {
-    async generateEstimation(transcript) {
+    renderPrompt,
+
+    async generateEstimation(request, version) {
       const started = performance.now();
-      const key = cacheKey(transcript);
-      let completion = cacheHit(key);
-      if (!completion) {
+      const prompt = renderPrompt(request, version);
+      const key = cacheKey(prompt);
+      let estimation = cacheHit(key);
+      if (!estimation) {
         try {
-          completion = await provider.complete({ systemPrompt: buildSystemPrompt(), transcript });
+          const completion = await provider.complete({ systemPrompt: prompt.system, userPrompt: prompt.user });
+          estimation = { ...completion, promptVersion: prompt.version };
         } catch (error) {
-          logFailure(error, started, "complete");
+          logFailure(error, prompt, started, "complete");
           throw error;
         }
-        cache.set(key, completion);
+        cache.set(key, estimation);
       }
-      logCall(completion, started, "complete");
-      return completion;
+      logCall(estimation, prompt, started, "complete");
+      return estimation;
     },
 
-    async *streamEstimation(transcript) {
+    async *streamEstimation(request, version) {
       const started = performance.now();
-      const key = cacheKey(transcript);
-      let completion = cacheHit(key);
-      if (completion) {
-        yield { kind: "text", text: completion.text };
+      const prompt = renderPrompt(request, version);
+      const key = cacheKey(prompt);
+      let estimation = cacheHit(key);
+      if (estimation) {
+        yield { kind: "text", text: estimation.text };
       } else {
         try {
-          for await (const item of provider.stream({ systemPrompt: buildSystemPrompt(), transcript })) {
-            if (item.kind === "done") completion = item.completion;
+          for await (const item of provider.stream({ systemPrompt: prompt.system, userPrompt: prompt.user })) {
+            if (item.kind === "done") estimation = { ...item.completion, promptVersion: prompt.version };
             else yield item;
           }
-          if (!completion) throw new Error("El proveedor cerró el streaming sin el Completion final");
+          if (!estimation) throw new Error("El proveedor cerró el streaming sin el Completion final");
         } catch (error) {
-          logFailure(error, started, "stream");
+          logFailure(error, prompt, started, "stream");
           throw error;
         }
-        cache.set(key, completion);
+        cache.set(key, estimation);
       }
-      logCall(completion, started, "stream");
-      yield { kind: "done", completion };
+      logCall(estimation, prompt, started, "stream");
+      yield { kind: "done", estimation };
     },
   };
 }

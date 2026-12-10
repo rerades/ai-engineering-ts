@@ -48,6 +48,5 @@ contract = {
 }
 
 GOLDEN.mkdir(parents=True, exist_ok=True)
-(GOLDEN / "system-prompt.md").write_text(llm_service.build_system_prompt(), encoding="utf-8")
 (GOLDEN / "api-contract.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(f"OK: golden escrito en {GOLDEN}")

@@ -8,7 +8,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "dev": "node --watch app/server.ts",
+    "dev": "node --watch-path=app app/server.ts",
     "start": "node app/server.ts",
     "test": "node --test",
     "typecheck": "tsc"
@@ -19,11 +19,13 @@
     "@hono/swagger-ui": "^0.6.3",
     "@hono/zod-openapi": "^1.6.4",
     "hono": "^4.13.23",
+    "nunjucks": "3.2.4",
     "openai": "^7.71.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/nunjucks": "3.2.6",
     "typescript": "^7.0.2"
   }
 }

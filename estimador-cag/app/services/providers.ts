@@ -28,7 +28,7 @@ export type Completion = {
 
 export type StreamItem = { readonly kind: "text"; readonly text: string } | { readonly kind: "done"; readonly completion: Completion };
 
-export type Prompt = { readonly systemPrompt: string; readonly transcript: string };
+export type Prompt = { readonly systemPrompt: string; readonly userPrompt: string };
 
 export type Provider = {
   complete(prompt: Prompt): Promise<Completion>;
@@ -45,11 +45,11 @@ function openRouterCost(usage: unknown): number | null {
 
 function createOpenAIProvider(settings: Settings): Provider {
   const client = new OpenAI({ apiKey: settings.apiKey, baseURL: settings.baseUrl });
-  const params = ({ systemPrompt, transcript }: Prompt) => ({
+  const params = ({ systemPrompt, userPrompt }: Prompt) => ({
     model: settings.llmModel,
     messages: [
       { role: "system" as const, content: systemPrompt },
-      { role: "user" as const, content: transcript },
+      { role: "user" as const, content: userPrompt },
     ],
     temperature: OPENAI_TEMPERATURE,
     max_tokens: OPENAI_MAX_TOKENS,
@@ -106,11 +106,11 @@ function createOpenAIProvider(settings: Settings): Provider {
 function createAnthropicProvider(settings: Settings): Provider {
   // baseUrl undefined = API de Anthropic; https://openrouter.ai/api = OpenRouter
   const client = new Anthropic({ apiKey: settings.apiKey, baseURL: settings.baseUrl });
-  const params = ({ systemPrompt, transcript }: Prompt) => ({
+  const params = ({ systemPrompt, userPrompt }: Prompt) => ({
     model: settings.llmModel,
     max_tokens: ANTHROPIC_MAX_TOKENS,
     system: systemPrompt,
-    messages: [{ role: "user" as const, content: transcript }],
+    messages: [{ role: "user" as const, content: userPrompt }],
   });
 
   return {

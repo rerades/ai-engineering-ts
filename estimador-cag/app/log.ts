@@ -1,0 +1,4 @@
+/** Una línea JSON por evento en stdout, el equivalente a structlog con JSONRenderer de la versión Python. */
+export function log(level: "info" | "error", event: string, fields: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify({ timestamp: new Date().toISOString(), level, event, ...fields })}\n`);
+}

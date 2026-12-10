@@ -4,11 +4,13 @@ import { test } from "node:test";
 
 import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
+import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
-import { FAILING_TRANSCRIPT, FAKE_TEXT_PARTS, FakeProvider } from "./fake-provider.ts";
+import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider } from "./fake-provider.ts";
+
+const DESCRIPTION = "Una web con formulario de contacto y blog";
 
 const contract = JSON.parse(await readFile(new URL("golden/api-contract.json", import.meta.url), "utf8"));
-const systemPrompt = await readFile(new URL("golden/system-prompt.md", import.meta.url), "utf8");
 
 function makeApp() {
   const settings = parseSettings({ OPENAI_API_KEY: "fake" });
@@ -18,8 +20,8 @@ function makeApp() {
 const shape = (body: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(body).map(([key, value]) => [key, value === null ? "null" : typeof value]));
 
-const post = (app: ReturnType<typeof makeApp>, path: string, transcription: string) =>
-  app.request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transcription }) });
+const post = (app: ReturnType<typeof makeApp>, path: string, body: unknown) =>
+  app.request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 async function sseEvents(response: Response): Promise<{ event: string; data: unknown }[]> {
   return (await response.text())
@@ -39,27 +41,31 @@ test("GET /health tiene el contrato de Python", async () => {
   assert.deepEqual(shape(await response.json()), contract.health.shape);
 });
 
-test("POST /api/v1/estimate tiene el contrato de Python, incluida la caché", async () => {
-  const app = makeApp();
-  const first = await post(app, "/api/v1/estimate", "transcripción A");
-  assert.equal(first.status, contract.estimate.status);
-  const body = await first.json();
-  assert.deepEqual(shape(body), contract.estimate.shape);
-  assert.ok(!Number.isNaN(Date.parse(body.created_at)), "created_at es una fecha ISO");
-  assert.equal((await (await post(app, "/api/v1/estimate", "transcripción A")).json()).cached, contract.estimate.cached_again);
+test("POST /api/v1/estimate devuelve el texto y la versión del prompt", async () => {
+  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(DESCRIPTION));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
 });
 
 test("un fallo del LLM es un 502 con el mismo detail que Python", async () => {
-  const response = await post(makeApp(), "/api/v1/estimate", FAILING_TRANSCRIPT);
+  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(FAILING_DESCRIPTION));
   assert.equal(response.status, contract.llm_failure.status);
   assert.deepEqual(await response.json(), contract.llm_failure.body);
 });
 
-test("una transcripción vacía es un 422 que señala body.transcription", async () => {
+test("una petición que no cumple el esquema es un 422 que señala el campo", async () => {
+  const cases = [
+    [estimationRequest("corta"), ["body", "description"]],
+    [estimationRequest("x".repeat(2001)), ["body", "description"]],
+    [{ ...estimationRequest(DESCRIPTION), project_type: "videojuego" }, ["body", "project_type"]],
+    [{ description: DESCRIPTION }, ["body", "project_type"]],
+  ] as const;
   for (const path of ["/api/v1/estimate", "/api/v1/estimate/stream"]) {
-    const response = await post(makeApp(), path, "");
-    assert.equal(response.status, contract.invalid.status, path);
-    assert.deepEqual((await response.json()).detail[0].loc, contract.invalid.loc, path);
+    for (const [body, loc] of cases) {
+      const response = await post(makeApp(), path, body);
+      assert.equal(response.status, contract.invalid.status, path);
+      assert.deepEqual((await response.json()).detail[0].loc, loc, `${path} ${JSON.stringify(body).slice(0, 80)}`);
+    }
   }
 });
 
@@ -70,30 +76,69 @@ test("un JSON malformado es un 422 json_invalid, como en FastAPI", async () => {
 });
 
 test("POST /api/v1/estimate/stream emite el texto a trozos y termina con el cuerpo de /estimate", async () => {
-  const response = await post(makeApp(), "/api/v1/estimate/stream", "transcripción A");
+  const response = await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(DESCRIPTION));
   assert.equal(response.headers.get("content-type"), "text/event-stream");
   const events = await sseEvents(response);
   const done = events.at(-1);
   assert.deepEqual(events.slice(0, -1), FAKE_TEXT_PARTS.map((text) => ({ event: "text", data: text })));
   assert.equal(done?.event, "done");
-  assert.ok(done && typeof done.data === "object" && done.data !== null);
-  assert.deepEqual(shape(done.data as Record<string, unknown>), contract.estimate.shape);
+  assert.deepEqual(done.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
 });
 
 test("un fallo del LLM en el stream termina con un evento error", async () => {
-  const events = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", FAILING_TRANSCRIPT));
+  const events = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(FAILING_DESCRIPTION)));
   assert.deepEqual(events, [{ event: "error", data: contract.llm_failure.body }]);
 });
 
-test("GET /api/v1/context expone el system prompt que recibe el modelo", async () => {
-  const body = await (await makeApp().request("/api/v1/context")).json();
-  assert.equal(body.system_prompt, systemPrompt);
-  assert.equal(body.examples.length, 3);
+test("POST /api/v1/prompt devuelve el prompt renderizado sin llamar al modelo", async () => {
+  const request = estimationRequest(DESCRIPTION);
+  const body = await (await post(makeApp(), "/api/v1/prompt", request)).json();
+  const { version, system, user } = renderEstimationPrompt(request);
+  assert.deepEqual(body, { prompt_version: version, system, user });
 });
 
 test("/docs y /openapi.json describen las rutas", async () => {
   const app = makeApp();
   assert.equal((await app.request("/docs")).status, 200);
   const spec = await (await app.request("/openapi.json")).json();
-  assert.deepEqual(Object.keys(spec.paths).sort(), ["/api/v1/context", "/api/v1/estimate", "/api/v1/estimate/stream"]);
+  assert.deepEqual(Object.keys(spec.paths).sort(), ["/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/prompt"]);
+});
+
+test("GET /client.js sirve el cliente sin tipos", async () => {
+  const response = await makeApp().request("/client.js");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/javascript/);
+  const code = await response.text();
+  assert.ok(code.includes("readRequest()"), "es el cliente");
+  assert.ok(!/import type|satisfies Record/.test(code), "no quedan tipos");
+});
+
+test("?prompt_version elige la versión del prompt en /estimate, /estimate/stream y /prompt", async () => {
+  const app = makeApp();
+  const body = estimationRequest(DESCRIPTION);
+  assert.equal((await (await post(app, "/api/v1/estimate?prompt_version=v2", body)).json()).prompt_version, "v2");
+  assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v1", "sin query, PROMPT_VERSION");
+  const events = await sseEvents(await post(app, "/api/v1/estimate/stream?prompt_version=v2", body));
+  assert.deepEqual(events.at(-1)?.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v2" });
+  const prompt = await (await post(app, "/api/v1/prompt?prompt_version=v2", body)).json();
+  assert.equal(prompt.system, renderEstimationPrompt(body, "v2").system);
+});
+
+test("una prompt_version que no existe es un 422 que señala la query", async () => {
+  for (const version of ["v999", "../v1"]) {
+    const response = await post(makeApp(), `/api/v1/estimate?prompt_version=${encodeURIComponent(version)}`, estimationRequest(DESCRIPTION));
+    assert.equal(response.status, 422, version);
+    assert.deepEqual((await response.json()).detail[0].loc, ["query", "prompt_version"], version);
+  }
+});
+
+test("reference_projects es opcional, admite null y como mucho 5 proyectos", async () => {
+  const project = { name: "Web de autoescuela", hours: 180, summary: "Matrícula y pago online" };
+  for (const reference_projects of [undefined, null, [project]]) {
+    const response = await post(makeApp(), "/api/v1/estimate", { ...estimationRequest(DESCRIPTION), reference_projects });
+    assert.equal(response.status, 200, JSON.stringify(reference_projects));
+  }
+  const tooMany = await post(makeApp(), "/api/v1/estimate", { ...estimationRequest(DESCRIPTION), reference_projects: Array(6).fill(project) });
+  assert.equal(tooMany.status, 422);
+  assert.deepEqual((await tooMany.json()).detail[0].loc, ["body", "reference_projects"]);
 });

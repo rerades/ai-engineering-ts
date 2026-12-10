@@ -1,0 +1,23 @@
+{% set project_types = {
+  "mobile_app": "App móvil",
+  "web_saas": "Aplicación web SaaS",
+  "internal_tool": "Herramienta interna",
+  "data_pipeline": "Pipeline de datos"
+} %}
+Estima este proyecto.
+
+Tipo de proyecto: {{ project_types[project_type] }}
+
+<descripcion>
+{{ description }}
+</descripcion>
+{% if reference_projects | length %}
+
+Proyectos parecidos que ya hicimos, con sus horas reales. Úsalos para calibrar:
+
+<proyectos_referencia>
+{% for project in reference_projects %}
+- {{ project.name }} ({{ project.hours }} horas): {{ project.summary }}
+{% endfor %}
+</proyectos_referencia>
+{% endif %}
