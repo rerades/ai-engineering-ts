@@ -16,8 +16,10 @@ const EnvSchema = z
     FALLBACK_MODEL: optional,
     LLM_RETRIES: z.coerce.number().int().min(0).default(1), // reintentos del SDK por proveedor (5xx, 429, red, timeout)
     LLM_TIMEOUT: z.coerce.number().positive().default(30), // segundos por petición
+    // Intentos para que la respuesta cumpla EstimationResult; cada fallo vuelve al modelo con el error.
+    STRUCTURED_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(6),
     APP_ENV: z.string().default("development"),
-    PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v1"), // carpeta de app/prompts/estimation/
+    PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v3"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
   })
   .transform((env, ctx) => {
@@ -46,6 +48,7 @@ const EnvSchema = z
       fallback,
       llmRetries: env.LLM_RETRIES,
       llmTimeoutMs: env.LLM_TIMEOUT * 1000,
+      structuredMaxAttempts: env.STRUCTURED_MAX_ATTEMPTS,
       appEnv: env.APP_ENV,
       promptVersion: env.PROMPT_VERSION,
       port: env.PORT,

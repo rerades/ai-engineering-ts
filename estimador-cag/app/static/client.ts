@@ -5,10 +5,7 @@
  * Los tipos salen de app/schemas.ts, el mismo contrato que valida el servicio.
  */
 
-import type { DetailLevel, EstimationRequest, EstimationResponse, OutputFormat, ProjectType, PromptPreview } from "../schemas.ts";
-
-declare const marked: { parse(markdown: string): string };
-declare const DOMPurify: { sanitize(html: string): string };
+import type { DetailLevel, EstimationRequest, EstimationResponse, EstimationResult, OutputFormat, ProjectType, PromptPreview } from "../schemas.ts";
 
 type ErrorBody = { detail: string | { loc: (string | number)[]; msg: string }[] };
 
@@ -35,7 +32,48 @@ const OUTPUT_FORMATS = {
 } satisfies Record<OutputFormat, string>;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const markdown = (text: string) => DOMPurify.sanitize(marked.parse(text));
+// Todo el texto del modelo entra como textContent: nada de innerHTML, no hace falta sanear.
+function el(tag: string, text?: string | number, ...children: Node[]): HTMLElement {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = String(text);
+  node.append(...children);
+  return node;
+}
+
+const euros = (value: number) => `${value.toLocaleString("es-ES")} €`;
+const hours = (value: number) => `${value.toLocaleString("es-ES")} h`;
+const CACHED = { exact: "caché exacta", semantic: "caché semántica" } as const;
+
+function phasesTable({ phases, total_hours, total_cost_eur }: EstimationResult): HTMLElement {
+  const row = (cells: (string | number)[], cell = "td") => el("tr", undefined, ...cells.map((value) => el(cell, value)));
+  return el(
+    "table",
+    undefined,
+    el("thead", undefined, row(["Fase", "Horas", "Coste", "Qué incluye"], "th")),
+    el("tbody", undefined, ...phases.map(({ name, hours: h, cost_eur, summary }) => row([name, hours(h), euros(cost_eur), summary]))),
+    el("tfoot", undefined, row(["Total", hours(total_hours), euros(total_cost_eur), ""], "th")),
+  );
+}
+
+function lineItems({ phases }: EstimationResult): HTMLElement {
+  return el("ol", undefined, ...phases.map(({ name, hours: h, cost_eur, summary }) => el("li", undefined, el("strong", `${name}: ${hours(h)} (${euros(cost_eur)})`), el("p", summary))));
+}
+
+/** El resultado según el formato pedido; narrative pone el resumen en párrafos y deja las fases plegadas. */
+function renderResult({ result, cached }: EstimationResponse, format: OutputFormat): Node[] {
+  const paragraphs = result.summary.split(/\n+/).map((paragraph) => el("p", paragraph));
+  const badges = el("p", undefined, el("span", `Confianza: ${result.confidence_pct} %`));
+  if (cached) badges.append(" · ", el("span", CACHED[cached]));
+  badges.className = "caption";
+  const phases =
+    format === "phases_table"
+      ? phasesTable(result)
+      : format === "line_items"
+        ? lineItems(result)
+        : el("details", undefined, el("summary", "Fases"), phasesTable(result));
+  const totals = el("p", undefined, el("strong", `Total: ${hours(result.total_hours)} · ${euros(result.total_cost_eur)}`));
+  return [badges, ...paragraphs, phases, totals, el("p", `Duración: ${result.duration_weeks} semanas`), el("p", `Equipo: ${result.team}`)];
+}
 
 const form = $<HTMLFormElement>("form");
 
@@ -72,7 +110,6 @@ async function post(path: "/estimate/stream" | "/prompt", request: EstimationReq
 }
 
 type SseEvent =
-  | { event: "text"; data: string }
   | { event: "done"; data: EstimationResponse }
   | { event: "error"; data: { status: 502 | 503; detail: string } };
 
@@ -126,21 +163,14 @@ form.addEventListener("submit", async (event) => {
     const request = readRequest();
     showPrompt(request).catch(console.error); // no llama al modelo: responde al instante
     const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
-    let text = "";
-    let firstToken = "";
     for await (const { event, data } of sseEvents(await post("/estimate/stream", request))) {
       if (event === "error") throw new Error(data.detail);
-      if (event === "text") {
-        firstToken ||= seconds();
-        text += data;
-        result.innerHTML = markdown(text);
-      } else {
-        renderMetrics([
-          ["Versión del prompt", data.prompt_version],
-          ["Primer token", firstToken || seconds()],
-          ["Tiempo de respuesta", seconds()],
-        ]);
-      }
+      result.replaceChildren(...renderResult(data, request.output_format));
+      renderMetrics([
+        ["Versión del prompt", data.prompt_version],
+        ["Caché", data.cached ? CACHED[data.cached] : "no"],
+        ["Tiempo de respuesta", seconds()],
+      ]);
     }
   } catch (error) {
     result.className = "error";

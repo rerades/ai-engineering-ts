@@ -6,7 +6,7 @@ Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el 
 
 ![Formulario de la sesión 4: la estimación llega por streaming; a la izquierda, el prompt enviado y las métricas de la llamada](docs/s04-formulario.gif)
 
-La respuesta llega por streaming (`/estimate/stream`) y se pinta a medida que llega; la barra lateral muestra el primer token y el tiempo total ([PNG](docs/s04-formulario.png)). En esta captura el total cuadra (190 h), pero no siempre: en otra prueba las fases sumaban 194 h y el modelo dijo 224. Es el fallo que mide el A/B de [Prompts versionados](#prompts-versionados) y que la validación de la salida, en el directo, tiene que impedir.
+La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a medida que llegaba ([PNG](docs/s04-formulario.png)). En ella el total cuadra (190 h), pero no siempre: en otra prueba las fases sumaban 194 h y el modelo dijo 224. Desde el prompt `v3` la respuesta es un JSON validado con zod ([Salida estructurada](#salida-estructurada)): si las fases no suman el total, el modelo recibe el error y lo corrige.
 
 ## Estructura
 
@@ -15,13 +15,14 @@ La respuesta llega por streaming (`/estimate/stream`) y se pinta a medida que ll
 | `app/server.ts` | Arranca el servidor HTTP con la configuración de `.env` |
 | `app/main.ts` | `createApp`: `GET /health`, `GET /` (formulario), `GET /client.js`, `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
 | `app/config.ts` | Lee y valida el entorno con zod |
-| `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResponse`, `PromptPreview` y sus enums |
+| `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResult` (con sus reglas de negocio), `EstimationResponse`, `PromptPreview` y sus enums |
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
-| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match y una línea de log JSON por llamada |
-| `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream`), reintentos del SDK y `withFallback` al proveedor de respaldo |
+| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match del resultado validado y una línea de log JSON por intento |
+| `app/services/structured.ts` | `streamStructured`: valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
+| `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream(prompt, esquema)`), salida estructurada nativa de cada uno, reintentos del SDK y `withFallback` al proveedor de respaldo |
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
-| `app/static/index.html` | Formulario, prompt enviado y métricas de la última llamada |
+| `app/static/index.html` | Formulario, resultado, prompt enviado y métricas de la última llamada |
 | `app/static/client.ts` | Lógica del formulario, tipada con `app/schemas.ts`. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
 | `tests/` | `node:test`. `tests/prompts/` prueba las plantillas (genéricas y una por versión); `tests/golden/` es el contrato de la versión Python |
 
@@ -55,6 +56,7 @@ Si el proveedor principal no llega a responder, se pasa al de respaldo, como el 
 | `FALLBACK_PROVIDER` / `FALLBACK_MODEL` | vacío | Proveedor y modelo de respaldo. Vacío = sin respaldo. Usa la clave y la URL de su proveedor (`ANTHROPIC_*` u `OPENAI_*`) |
 | `LLM_RETRIES` | `1` | Reintentos del SDK por proveedor (5xx, 429, red y timeout) antes de pasar al siguiente |
 | `LLM_TIMEOUT` | `30` | Segundos por petición |
+| `STRUCTURED_MAX_ATTEMPTS` | `6` | Intentos para que la respuesta cumpla el esquema ([Salida estructurada](#salida-estructurada)) |
 
 Con solo la clave de OpenRouter: `FALLBACK_PROVIDER=anthropic`, `FALLBACK_MODEL=claude-haiku-5-5`, `ANTHROPIC_API_KEY=<clave de OpenRouter>` y `ANTHROPIC_BASE_URL=https://openrouter.ai/api`.
 
@@ -76,13 +78,12 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `output_format` | `phases_table`, `line_items`, `narrative` |
 | `reference_projects` | Opcional (o `null`), hasta 5 `{ name, summary, hours }`: proyectos parecidos ya hechos, para calibrar las horas |
 
-`POST /api/v1/estimate` devuelve `{"text": "…", "prompt_version": "v1"}`. Modelo, tokens, coste y caché quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
+`POST /api/v1/estimate` devuelve `{"result": {…}, "prompt_version": "v3", "cached": null}`. `result` es un `EstimationResult` (ver [Salida estructurada](#salida-estructurada)) y `cached` dice de qué caché salió: `null` (del LLM) o `"exact"`. Modelo, tokens y coste quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, o ninguna respuesta cumple el esquema en `STRUCTURED_MAX_ATTEMPTS` intentos, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
 
 `POST /api/v1/estimate/stream` recibe el mismo cuerpo y responde con Server-Sent Events:
 
 | Evento | `data` |
 |---|---|
-| `text` | Un fragmento de la estimación (string JSON) |
 | `done` | El mismo JSON que `/estimate`. Es el último evento |
 | `error` | `{"status": 503 \| 502, "detail": "…"}`, si el LLM falla: `status` es el código que habría dado `/estimate` |
 
@@ -92,16 +93,34 @@ Las tres rutas aceptan `?prompt_version=v2` para elegir la versión del prompt. 
 
 Swagger UI está en `/docs`.
 
+## Salida estructurada
+
+La respuesta del modelo es un JSON con este esquema (`EstimationResult` en `app/schemas.ts`):
+
+| Campo | Qué es |
+|---|---|
+| `summary` | Resumen y supuestos. Empieza por `Out of scope:` si no es un proyecto estimable |
+| `confidence_pct` | 0–100 |
+| `phases` | 1–15 `{ name, hours, cost_eur, summary }` |
+| `total_hours` / `total_cost_eur` | Tienen que ser la suma exacta de las fases |
+| `duration_weeks` | 1–104 |
+| `team` | Equipo recomendado |
+
+Cada proveedor recibe el esquema con su formato nativo: `response_format` (`zodResponseFormat`, json_schema estricto) en OpenAI y `output_config.format` (`zodOutputFormat`) en Anthropic. Eso garantiza la forma. Las reglas que cruzan campos (las sumas, y que `confidence_pct < 30` implique `Out of scope:`) solo las comprueba zod. Si la respuesta no las cumple, o no es JSON, se le devuelve al modelo con los errores y lo vuelve a intentar, hasta `STRUCTURED_MAX_ATTEMPTS` (por defecto 6). Al agotarlos, 502.
+
+`output_format` ya no cambia la forma de la respuesta, solo cómo la reparte el modelo y cómo la pinta el formulario: `phases_table` en tabla, `line_items` como partidas y `narrative` con el resumen en párrafos.
+
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v1`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca.
 
 | Versión | Qué cambia |
 |---|---|
 | `v1` | Base |
 | `v2` | Una regla para cuadrar los números: sumar las partidas antes del total y cerrar la tabla por fases con una fila **Total** |
+| `v3` | Responde con el JSON de [Salida estructurada](#salida-estructurada): un bloque `<output_schema>` con cada campo y sus reglas, en vez de Markdown |
 
-Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`.
+Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`. `v1` y `v2` piden Markdown, así que con la salida estructurada su respuesta suele acabar en 502: quedan publicadas como historia y para el A/B de la sesión 4.
 
 Una versión publicada no se edita: se copia a la siguiente (`cp -r v1 v2`), se cambia la copia y se arranca con `PROMPT_VERSION=v2`. `tests/prompts/templates.test.ts` guarda una huella de cada versión publicada y falla si alguien la modifica. Al publicar una versión nueva, añade su huella en `PUBLISHED`; el propio test te da el valor.
 
@@ -109,12 +128,12 @@ Los tests de plantilla renderizan todas las combinaciones del formulario y compr
 
 ## Caché y logs
 
-Una caché exact-match en memoria por `(proveedor, modelo, system, user)` del proveedor principal (una respuesta del respaldo se guarda con la misma clave), compartida entre `/estimate` y `/estimate/stream`. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
+Una caché exact-match en memoria por `(proveedor, modelo, system, user)` del proveedor principal (una respuesta del respaldo se guarda con la misma clave), compartida entre `/estimate` y `/estimate/stream`. Guarda el `EstimationResult` ya validado: lo que no validó no se cachea. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit responde con `cached: "exact"` y se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
 
-Cada llamada escribe una línea JSON en stdout:
+Cada intento de llamada al LLM escribe una línea JSON en stdout, con su número (`attempt`) y si validó (`valid`): los intentos fallidos también se pagan.
 
 ```json
-{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
+{"timestamp":"2026-12-17T12:52:10.118Z","level":"info","event":"llm_call","prompt_version":"v3","prompt_hash":"fff9e5e6a9f48f98","attempt":1,"valid":true,"provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1383,"output_tokens":399,"cost_usd":0.00044685,"latency_ms":7492,"cache_hit":false}
 ```
 
 `provider` y `model` son los del proveedor que respondió, que con fallback puede ser el de respaldo. Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.

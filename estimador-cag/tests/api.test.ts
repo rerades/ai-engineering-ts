@@ -7,7 +7,14 @@ import { createApp } from "../app/main.ts";
 import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { withFallback } from "../app/services/providers.ts";
-import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider, MIDSTREAM_FAILING_DESCRIPTION } from "./fake-provider.ts";
+import {
+  estimationRequest,
+  FAILING_DESCRIPTION,
+  FAKE_RESULT,
+  FakeProvider,
+  INVALID_OUTPUT_DESCRIPTION,
+  MIDSTREAM_FAILING_DESCRIPTION,
+} from "./fake-provider.ts";
 
 const DESCRIPTION = "Una web con formulario de contacto y blog";
 
@@ -43,10 +50,19 @@ test("GET /health tiene el contrato de Python", async () => {
   assert.deepEqual(shape(await response.json()), contract.health.shape);
 });
 
-test("POST /api/v1/estimate devuelve el texto y la versión del prompt", async () => {
-  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(DESCRIPTION));
+test("POST /api/v1/estimate devuelve el resultado validado, la versión del prompt y de qué caché viene", async () => {
+  const app = makeApp();
+  const response = await post(app, "/api/v1/estimate", estimationRequest(DESCRIPTION));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
+  assert.deepEqual(await response.json(), { result: FAKE_RESULT, prompt_version: "v3", cached: null });
+  const again = await (await post(app, "/api/v1/estimate", estimationRequest(DESCRIPTION))).json();
+  assert.equal(again.cached, "exact");
+});
+
+test("si el LLM no devuelve una estimación válida tras todos los intentos, es un 502", async () => {
+  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(INVALID_OUTPUT_DESCRIPTION));
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).detail, /^Error llamando al LLM: .*6 intentos/);
 });
 
 test("si ningún proveedor llega a responder, /estimate es un 503", async () => {
@@ -83,14 +99,10 @@ test("un JSON malformado es un 422 json_invalid, como en FastAPI", async () => {
   assert.equal((await response.json()).detail[0].type, "json_invalid");
 });
 
-test("POST /api/v1/estimate/stream emite el texto a trozos y termina con el cuerpo de /estimate", async () => {
+test("POST /api/v1/estimate/stream termina con un done con el cuerpo de /estimate", async () => {
   const response = await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(DESCRIPTION));
   assert.equal(response.headers.get("content-type"), "text/event-stream");
-  const events = await sseEvents(response);
-  const done = events.at(-1);
-  assert.deepEqual(events.slice(0, -1), FAKE_TEXT_PARTS.map((text) => ({ event: "text", data: text })));
-  assert.equal(done?.event, "done");
-  assert.deepEqual(done.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
+  assert.deepEqual(await sseEvents(response), [{ event: "done", data: { result: FAKE_RESULT, prompt_version: "v3", cached: null } }]);
 });
 
 test("en el stream, un fallo termina con un evento error que lleva el código que tendría /estimate", async () => {
@@ -98,10 +110,7 @@ test("en el stream, un fallo termina con un evento error que lleva el código qu
   assert.deepEqual(unavailable, [{ event: "error", data: { status: 503, detail: "Ningún proveedor del LLM disponible: fake:fake-model: boom" } }]);
 
   const cut = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(MIDSTREAM_FAILING_DESCRIPTION)));
-  assert.deepEqual(cut, [
-    { event: "text", data: FAKE_TEXT_PARTS[0] },
-    { event: "error", data: { status: 502, detail: "Error llamando al LLM: corte" } },
-  ]);
+  assert.deepEqual(cut, [{ event: "error", data: { status: 502, detail: "Error llamando al LLM: corte" } }]);
 });
 
 test("POST /api/v1/prompt devuelve el prompt renderizado sin llamar al modelo", async () => {
@@ -131,9 +140,9 @@ test("?prompt_version elige la versión del prompt en /estimate, /estimate/strea
   const app = makeApp();
   const body = estimationRequest(DESCRIPTION);
   assert.equal((await (await post(app, "/api/v1/estimate?prompt_version=v2", body)).json()).prompt_version, "v2");
-  assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v1", "sin query, PROMPT_VERSION");
+  assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v3", "sin query, PROMPT_VERSION");
   const events = await sseEvents(await post(app, "/api/v1/estimate/stream?prompt_version=v2", body));
-  assert.deepEqual(events.at(-1)?.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v2" });
+  assert.equal((events.at(-1)?.data as { prompt_version: string }).prompt_version, "v2");
   const prompt = await (await post(app, "/api/v1/prompt?prompt_version=v2", body)).json();
   assert.equal(prompt.system, renderEstimationPrompt(body, "v2").system);
 });

@@ -27,7 +27,7 @@
     #result { margin-top: 1.2rem; padding: .2rem 1rem; border-radius: 8px; background: #f6f6f6; overflow-x: auto; }
     #result:empty { display: none; }
     #result table { border-collapse: collapse; }
-    #result th, #result td { border: 1px solid #ccc; padding: .3rem .6rem; }
+    #result th, #result td { border: 1px solid #ccc; padding: .3rem .6rem; text-align: left; vertical-align: top; }
     #result.error { color: #b00020; white-space: pre-wrap; padding: .8rem 1rem; }
     textarea { width: 100%; height: 160px; font: inherit; padding: .6rem; font-weight: normal; }
     button { justify-self: start; padding: .6rem 1.2rem; font: inherit; cursor: pointer; background: #ff4b4b; color: #fff; border: 0; border-radius: 6px; }
@@ -69,8 +69,6 @@
     <div id="result" aria-live="polite"></div>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
   <script type="module" src="/client.js"></script>
 </body>
 </html>

@@ -7,14 +7,16 @@
  */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import OpenAI from "openai";
+import { zodResponseFormat } from "openai/helpers/zod";
 import { z } from "zod";
 
 import type { ProviderName, ProviderSettings, Settings } from "../config.ts";
 import { errorMessage, log } from "../log.ts";
 
 const OPENAI_TEMPERATURE = 0.2; // estimar es casi determinista
-const OPENAI_MAX_TOKENS = 1500; // techo de seguridad, no control de longitud
+const OPENAI_MAX_TOKENS = 4000; // techo de seguridad, no control de longitud (15 fases en JSON caben)
 // Claude piensa siempre (thinking adaptativo) y ese pensamiento cuenta contra max_tokens,
 // así que el techo es más alto. Sin temperature: los Claude actuales la rechazan.
 const ANTHROPIC_MAX_TOKENS = 16000;
@@ -31,11 +33,14 @@ export type Completion = {
 
 export type StreamItem = { readonly kind: "text"; readonly text: string } | { readonly kind: "done"; readonly completion: Completion };
 
-export type Prompt = { readonly systemPrompt: string; readonly userPrompt: string };
+export type ChatMessage = { readonly role: "user" | "assistant"; readonly content: string };
+/** El system aparte y la conversación: un intento fallido añade la respuesta mala y el error. */
+export type ChatPrompt = { readonly system: string; readonly messages: readonly ChatMessage[] };
 
 export type Provider = {
   readonly label: string; // "openai:gpt-4o-mini", para los logs
-  stream(prompt: Prompt): AsyncGenerator<StreamItem>;
+  /** `format` es el esquema zod que el proveedor impone con su salida estructurada nativa. */
+  stream(prompt: ChatPrompt, format: z.ZodType): AsyncGenerator<StreamItem>;
 };
 
 type ClientOptions = { readonly maxRetries: number; readonly timeout: number };
@@ -53,13 +58,11 @@ function createOpenAIProvider({ model, apiKey, baseUrl }: ProviderSettings, opti
   return {
     label: `openai:${model}`,
 
-    async *stream({ systemPrompt, userPrompt }) {
+    async *stream({ system, messages }, format) {
       const stream = await client.chat.completions.create({
         model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
+        messages: [{ role: "system", content: system }, ...messages],
+        response_format: zodResponseFormat(format, "estimation"),
         temperature: OPENAI_TEMPERATURE,
         max_tokens: OPENAI_MAX_TOKENS,
         stream: true,
@@ -100,13 +103,14 @@ function createAnthropicProvider({ model, apiKey, baseUrl }: ProviderSettings, o
   return {
     label: `anthropic:${model}`,
 
-    async *stream({ systemPrompt, userPrompt }) {
+    async *stream({ system, messages }, format) {
       let costUsd: number | null = null;
       const stream = client.messages.stream({
         model,
         max_tokens: ANTHROPIC_MAX_TOKENS,
-        system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }],
+        system,
+        messages: [...messages],
+        output_config: { format: anthropicFormat(format) },
       });
       for await (const event of stream) {
         if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
@@ -119,6 +123,16 @@ function createAnthropicProvider({ model, apiKey, baseUrl }: ProviderSettings, o
       yield { kind: "done", completion: fromMessage(await stream.finalMessage(), costUsd) };
     },
   };
+}
+
+/**
+ * El helper pasa a la descripción las restricciones que Anthropic no admite (min, max…). Solo se envía
+ * el esquema: con su `parse`, el SDK valida él mismo y lanza, y entonces streamStructured no podría
+ * devolverle el error al modelo.
+ */
+function anthropicFormat(format: z.ZodType) {
+  const { type, schema } = zodOutputFormat(format);
+  return { type, schema };
 }
 
 function fromMessage(message: Anthropic.Message, costUsd: number | null): Completion {
@@ -156,10 +170,10 @@ export function withFallback(primary: Provider, fallback?: Provider): Provider {
   return {
     label: providers.map(({ label }) => label).join(" → "),
 
-    async *stream(prompt) {
+    async *stream(prompt, format) {
       const failures: { label: string; error: unknown }[] = [];
       for (const provider of providers) {
-        const stream = provider.stream(prompt);
+        const stream = provider.stream(prompt, format);
         let first: IteratorResult<StreamItem>;
         try {
           first = await stream.next();

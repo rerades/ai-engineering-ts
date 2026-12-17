@@ -30,7 +30,7 @@ const estimationInput = {
 };
 const llmErrors = {
   422: json(ValidationError, "La petición no cumple el esquema"),
-  502: json(ErrorDetail, "El LLM falló a mitad de la respuesta"),
+  502: json(ErrorDetail, "El LLM falló a mitad de la respuesta, o ninguna respuesta cumplió el esquema en STRUCTURED_MAX_ATTEMPTS intentos"),
   503: json(ErrorDetail, "Ningún proveedor del LLM (ni el principal ni el respaldo) llegó a responder"),
 };
 
@@ -47,7 +47,7 @@ const estimateStreamRoute = createRoute({
   path: "/estimate/stream",
   tags: ["estimations"],
   description:
-    "Server-Sent Events: un evento `text` por fragmento (string JSON) y un evento final `done` con el mismo cuerpo que /estimate. " +
+    "Server-Sent Events: un evento final `done` con el mismo cuerpo que /estimate. " +
     "Si el LLM falla, el último evento es `error` con `{status, detail}`: status es el código que habría dado /estimate (502 o 503).",
   request: estimationInput,
   responses: {
@@ -77,13 +77,13 @@ function fastApiValidationHook(result: { success: true } | { success: false; err
 }
 
 export function estimationsRouter({ estimator }: { estimator: Estimator }) {
-  // 503: ningún proveedor llegó a responder (el servicio no está). 502: respondió y la respuesta falló a mitad.
+  // 503: ningún proveedor llegó a responder (el servicio no está). 502: respondió, pero falló a mitad o no validó.
   const llmError = (error: unknown) =>
     error instanceof ProvidersUnavailableError
       ? ({ status: 503, detail: error.message } as const)
       : ({ status: 502, detail: `Error llamando al LLM: ${errorMessage(error)}` } as const);
 
-  const toResponse = ({ text, promptVersion }: Estimation): EstimationResponse => ({ text, prompt_version: promptVersion });
+  const toResponse = ({ result, promptVersion, cached }: Estimation): EstimationResponse => ({ result, prompt_version: promptVersion, cached });
 
   const router = new OpenAPIHono({ defaultHook: fastApiValidationHook });
   // El validador de Hono lanza un 400 con el JSON malformado; FastAPI responde 422 json_invalid.
@@ -110,8 +110,8 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
         try {
           for await (const item of estimator.streamEstimation(request, version)) {
             if (stream.aborted) break; // cierra el generador y, con él, la llamada al proveedor
-            if (item.kind === "text") await stream.writeSSE({ event: "text", data: JSON.stringify(item.text) });
-            else await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
+            // ponytail: los retry no salen al cliente hasta la unidad 3 (JSON parcial), que les da evento propio
+            if (item.kind === "done") await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
           }
         } catch (error) {
           await stream.writeSSE({ event: "error", data: JSON.stringify(llmError(error)) });

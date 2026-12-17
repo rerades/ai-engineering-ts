@@ -15,8 +15,9 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     fallback: undefined,
     llmRetries: 1,
     llmTimeoutMs: 30_000,
+    structuredMaxAttempts: 6,
     appEnv: "development",
-    promptVersion: "v1",
+    promptVersion: "v3",
     port: 8001,
   });
 });
@@ -56,4 +57,9 @@ test("LLM_RETRIES es un entero ≥ 0 y LLM_TIMEOUT van en segundos", () => {
   assert.deepEqual([settings.llmRetries, settings.llmTimeoutMs], [0, 2500]);
   assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", LLM_RETRIES: "-1" }));
   assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", LLM_TIMEOUT: "0" }));
+});
+
+test("STRUCTURED_MAX_ATTEMPTS es un entero ≥ 1: un intento es no reintentar", () => {
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", STRUCTURED_MAX_ATTEMPTS: "1" }).structuredMaxAttempts, 1);
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", STRUCTURED_MAX_ATTEMPTS: "0" }));
 });

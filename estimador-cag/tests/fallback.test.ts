@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { renderEstimationPrompt } from "../app/prompts/loader.ts";
+import { EstimationResult } from "../app/schemas.ts";
 import { ProvidersUnavailableError, type StreamItem, withFallback } from "../app/services/providers.ts";
 import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider, MIDSTREAM_FAILING_DESCRIPTION } from "./fake-provider.ts";
 
 const prompt = (description: string) => {
   const { system, user } = renderEstimationPrompt(estimationRequest(description));
-  return { systemPrompt: system, userPrompt: user };
+  return { system, messages: [{ role: "user" as const, content: user }] };
 };
 
 async function drain(stream: AsyncGenerator<StreamItem>): Promise<StreamItem[]> {
@@ -27,7 +28,7 @@ class DownProvider extends FakeProvider {
 test("si el primario falla antes del primer trozo, responde el respaldo", async () => {
   const primary = new DownProvider("primario");
   const fallback = new FakeProvider("respaldo");
-  const items = await drain(withFallback(primary, fallback).stream(prompt("Una web con formulario de contacto")));
+  const items = await drain(withFallback(primary, fallback).stream(prompt("Una web con formulario de contacto"), EstimationResult));
   assert.deepEqual([primary.calls, fallback.calls], [1, 1]);
   assert.deepEqual(
     items.flatMap((item) => (item.kind === "text" ? [item.text] : [])),
@@ -38,12 +39,12 @@ test("si el primario falla antes del primer trozo, responde el respaldo", async 
 
 test("si el primario responde, el respaldo no se llama", async () => {
   const fallback = new FakeProvider("respaldo");
-  await drain(withFallback(new FakeProvider("primario"), fallback).stream(prompt("Una web con formulario de contacto")));
+  await drain(withFallback(new FakeProvider("primario"), fallback).stream(prompt("Una web con formulario de contacto"), EstimationResult));
   assert.equal(fallback.calls, 0);
 });
 
 test("si fallan todos antes del primer trozo, ProvidersUnavailableError con el error de cada uno", async () => {
-  const error = await drain(withFallback(new DownProvider("primario"), new DownProvider("respaldo")).stream(prompt("x".repeat(20)))).catch(
+  const error = await drain(withFallback(new DownProvider("primario"), new DownProvider("respaldo")).stream(prompt("x".repeat(20)), EstimationResult)).catch(
     (caught: unknown) => caught,
   );
   assert.ok(error instanceof ProvidersUnavailableError);
@@ -51,12 +52,12 @@ test("si fallan todos antes del primer trozo, ProvidersUnavailableError con el e
 });
 
 test("sin respaldo, un fallo antes del primer trozo también es ProvidersUnavailableError", async () => {
-  await assert.rejects(drain(withFallback(new FakeProvider()).stream(prompt(FAILING_DESCRIPTION))), ProvidersUnavailableError);
+  await assert.rejects(drain(withFallback(new FakeProvider()).stream(prompt(FAILING_DESCRIPTION), EstimationResult)), ProvidersUnavailableError);
 });
 
 test("un corte a mitad de stream se propaga tal cual y no cambia de proveedor", async () => {
   const fallback = new FakeProvider("respaldo");
-  const stream = withFallback(new FakeProvider("primario"), fallback).stream(prompt(MIDSTREAM_FAILING_DESCRIPTION));
+  const stream = withFallback(new FakeProvider("primario"), fallback).stream(prompt(MIDSTREAM_FAILING_DESCRIPTION), EstimationResult);
   const error = await drain(stream).catch((caught: unknown) => caught);
   assert.ok(error instanceof Error && !(error instanceof ProvidersUnavailableError));
   assert.equal(error.message, "corte");
@@ -67,14 +68,14 @@ test("cerrar el stream a medias cierra también el del proveedor", async () => {
   let closed = false;
   const primary = new FakeProvider("primario");
   const original = primary.stream.bind(primary);
-  primary.stream = async function* (p) {
+  primary.stream = async function* (p, format) {
     try {
-      yield* original(p);
+      yield* original(p, format);
     } finally {
       closed = true;
     }
   };
-  for await (const item of withFallback(primary).stream(prompt("Una web con formulario de contacto"))) {
+  for await (const item of withFallback(primary).stream(prompt("Una web con formulario de contacto"), EstimationResult)) {
     assert.equal(item.kind, "text");
     break;
   }
