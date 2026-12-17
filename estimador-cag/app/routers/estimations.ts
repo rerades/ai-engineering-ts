@@ -6,7 +6,9 @@ import type { ZodError } from "zod";
 
 import { PROMPT_VERSIONS } from "../prompts/loader.ts";
 import { EstimationRequest, EstimationResponse, PromptPreview } from "../schemas.ts";
-import { errorMessage, type Estimation, type Estimator } from "../services/llm-service.ts";
+import { errorMessage } from "../log.ts";
+import type { Estimation, Estimator } from "../services/llm-service.ts";
+import { ProvidersUnavailableError } from "../services/providers.ts";
 
 const ErrorDetail = z.object({ detail: z.string() }).openapi("ErrorDetail");
 
@@ -28,7 +30,8 @@ const estimationInput = {
 };
 const llmErrors = {
   422: json(ValidationError, "La petición no cumple el esquema"),
-  502: json(ErrorDetail, "Error llamando al LLM"),
+  502: json(ErrorDetail, "El LLM falló a mitad de la respuesta"),
+  503: json(ErrorDetail, "Ningún proveedor del LLM (ni el principal ni el respaldo) llegó a responder"),
 };
 
 const estimateRoute = createRoute({
@@ -45,7 +48,7 @@ const estimateStreamRoute = createRoute({
   tags: ["estimations"],
   description:
     "Server-Sent Events: un evento `text` por fragmento (string JSON) y un evento final `done` con el mismo cuerpo que /estimate. " +
-    "Si el LLM falla a mitad, el último evento es `error` con `{detail}`.",
+    "Si el LLM falla, el último evento es `error` con `{status, detail}`: status es el código que habría dado /estimate (502 o 503).",
   request: estimationInput,
   responses: {
     200: { content: { "text/event-stream": { schema: z.string() } }, description: "Stream SSE de la estimación" },
@@ -74,7 +77,11 @@ function fastApiValidationHook(result: { success: true } | { success: false; err
 }
 
 export function estimationsRouter({ estimator }: { estimator: Estimator }) {
-  const llmError = (error: unknown) => ({ detail: `Error llamando al LLM: ${errorMessage(error)}` });
+  // 503: ningún proveedor llegó a responder (el servicio no está). 502: respondió y la respuesta falló a mitad.
+  const llmError = (error: unknown) =>
+    error instanceof ProvidersUnavailableError
+      ? ({ status: 503, detail: error.message } as const)
+      : ({ status: 502, detail: `Error llamando al LLM: ${errorMessage(error)}` } as const);
 
   const toResponse = ({ text, promptVersion }: Estimation): EstimationResponse => ({ text, prompt_version: promptVersion });
 
@@ -92,7 +99,8 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
       try {
         return c.json(toResponse(await estimator.generateEstimation(c.req.valid("json"), c.req.valid("query").prompt_version)), 200);
       } catch (error) {
-        return c.json(llmError(error), 502);
+        const { status, detail } = llmError(error);
+        return c.json({ detail }, status);
       }
     })
     .openapi(estimateStreamRoute, (c) => {

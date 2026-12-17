@@ -18,7 +18,7 @@ La respuesta llega por streaming (`/estimate/stream`) y se pinta a medida que ll
 | `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResponse`, `PromptPreview` y sus enums |
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
 | `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match y una línea de log JSON por llamada |
-| `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`complete` y `stream`) |
+| `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream`), reintentos del SDK y `withFallback` al proveedor de respaldo |
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
 | `app/static/index.html` | Formulario, prompt enviado y métricas de la última llamada |
@@ -38,13 +38,27 @@ pnpm test               # todos los tests, en menos de un segundo y sin llamar a
 
 Sin recarga: `pnpm start`. Otro puerto: `PORT=8001 pnpm start`. Solo los tests de plantillas: `node --test 'tests/prompts/*.test.ts'`.
 
-`.env` admite las mismas variables que la versión Python, más `PORT` y `PROMPT_VERSION`. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
+`.env` admite las mismas variables que la versión Python, más `PORT`, `PROMPT_VERSION` y las del [fallback](#fallback). Las variables de entorno ya definidas tienen prioridad sobre `.env`.
 
 | Proveedor | `.env` |
 |---|---|
 | OpenAI vía OpenRouter (por defecto) | `LLM_PROVIDER=openai`, `LLM_MODEL=openai/gpt-4o-mini`, `OPENAI_API_KEY=<clave de OpenRouter>` |
 | Anthropic directo | `LLM_PROVIDER=anthropic`, `LLM_MODEL=claude-haiku-5-5`, `ANTHROPIC_API_KEY=sk-ant-...` |
 | Anthropic vía OpenRouter | Igual que el anterior, pero con `ANTHROPIC_API_KEY=<clave de OpenRouter>` y `ANTHROPIC_BASE_URL=https://openrouter.ai/api` |
+
+### Fallback
+
+Si el proveedor principal no llega a responder, se pasa al de respaldo, como el Router de LiteLLM de la versión Python:
+
+| Variable | Defecto | Qué hace |
+|---|---|---|
+| `FALLBACK_PROVIDER` / `FALLBACK_MODEL` | vacío | Proveedor y modelo de respaldo. Vacío = sin respaldo. Usa la clave y la URL de su proveedor (`ANTHROPIC_*` u `OPENAI_*`) |
+| `LLM_RETRIES` | `1` | Reintentos del SDK por proveedor (5xx, 429, red y timeout) antes de pasar al siguiente |
+| `LLM_TIMEOUT` | `30` | Segundos por petición |
+
+Con solo la clave de OpenRouter: `FALLBACK_PROVIDER=anthropic`, `FALLBACK_MODEL=claude-haiku-5-5`, `ANTHROPIC_API_KEY=<clave de OpenRouter>` y `ANTHROPIC_BASE_URL=https://openrouter.ai/api`.
+
+Solo se cambia de proveedor si el principal falla **antes del primer fragmento**. Si se corta a mitad, el cliente ya ha recibido texto y mezclar dos respuestas no tiene arreglo: es un 502. Cada fallo de un proveedor deja un `llm_provider_failed` en el log.
 
 ## API
 
@@ -62,7 +76,7 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `output_format` | `phases_table`, `line_items`, `narrative` |
 | `reference_projects` | Opcional (o `null`), hasta 5 `{ name, summary, hours }`: proyectos parecidos ya hechos, para calibrar las horas |
 
-`POST /api/v1/estimate` devuelve `{"text": "…", "prompt_version": "v1"}`. Modelo, tokens, coste y caché quedan en los logs. Si el LLM falla, responde 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
+`POST /api/v1/estimate` devuelve `{"text": "…", "prompt_version": "v1"}`. Modelo, tokens, coste y caché quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
 
 `POST /api/v1/estimate/stream` recibe el mismo cuerpo y responde con Server-Sent Events:
 
@@ -70,7 +84,7 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 |---|---|
 | `text` | Un fragmento de la estimación (string JSON) |
 | `done` | El mismo JSON que `/estimate`. Es el último evento |
-| `error` | `{"detail": "Error llamando al LLM: …"}`, si el LLM falla a mitad |
+| `error` | `{"status": 503 \| 502, "detail": "…"}`, si el LLM falla: `status` es el código que habría dado `/estimate` |
 
 Las tres rutas aceptan `?prompt_version=v2` para elegir la versión del prompt. Sin la query se usa `PROMPT_VERSION`, y una versión que no existe es un 422 con `loc: ["query", "prompt_version"]`.
 
@@ -95,15 +109,15 @@ Los tests de plantilla renderizan todas las combinaciones del formulario y compr
 
 ## Caché y logs
 
-Una caché exact-match en memoria por `(proveedor, modelo, system, user)`, compartida entre `/estimate` y `/estimate/stream`. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
+Una caché exact-match en memoria por `(proveedor, modelo, system, user)` del proveedor principal (una respuesta del respaldo se guarda con la misma clave), compartida entre `/estimate` y `/estimate/stream`. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
 
 Cada llamada escribe una línea JSON en stdout:
 
 ```json
-{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","mode":"complete","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
+{"timestamp":"2026-12-06T12:09:21.295Z","level":"info","event":"llm_call","prompt_version":"v1","prompt_hash":"e3e41fd8fd79e774","provider":"openai","model":"openai/gpt-4o-mini","input_tokens":1516,"output_tokens":371,"cost_usd":0.0003444,"latency_ms":9721,"cache_hit":false}
 ```
 
-Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
+`provider` y `model` son los del proveedor que respondió, que con fallback puede ser el de respaldo. Si la llamada falla, el evento es `llm_call_failed`, con `error` y `latency_ms`.
 
 Cada render de plantilla escribe además un `prompt_rendered` con `prompt_version` y `prompt_hash`, los 16 primeros caracteres del sha256 de system + user. El mismo `prompt_hash` aparece en `llm_call`, así que en producción se puede saber qué prompt exacto produjo cada respuesta:
 

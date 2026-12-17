@@ -2,3 +2,7 @@
 export function log(level: "info" | "error", event: string, fields: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify({ timestamp: new Date().toISOString(), level, event, ...fields })}\n`);
 }
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

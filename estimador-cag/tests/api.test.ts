@@ -6,7 +6,8 @@ import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
 import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
-import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider } from "./fake-provider.ts";
+import { withFallback } from "../app/services/providers.ts";
+import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider, MIDSTREAM_FAILING_DESCRIPTION } from "./fake-provider.ts";
 
 const DESCRIPTION = "Una web con formulario de contacto y blog";
 
@@ -14,7 +15,8 @@ const contract = JSON.parse(await readFile(new URL("golden/api-contract.json", i
 
 function makeApp() {
   const settings = parseSettings({ OPENAI_API_KEY: "fake" });
-  return createApp({ settings, estimator: createEstimator({ settings, provider: new FakeProvider() }) });
+  // Igual que createProvider en producción: el proveedor siempre va envuelto en withFallback.
+  return createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(new FakeProvider()) }) });
 }
 
 const shape = (body: Record<string, unknown>) =>
@@ -47,10 +49,16 @@ test("POST /api/v1/estimate devuelve el texto y la versión del prompt", async (
   assert.deepEqual(await response.json(), { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
 });
 
-test("un fallo del LLM es un 502 con el mismo detail que Python", async () => {
+test("si ningún proveedor llega a responder, /estimate es un 503", async () => {
   const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(FAILING_DESCRIPTION));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { detail: "Ningún proveedor del LLM disponible: fake:fake-model: boom" });
+});
+
+test("un corte del LLM a mitad de la respuesta es un 502 con el detail de Python", async () => {
+  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(MIDSTREAM_FAILING_DESCRIPTION));
   assert.equal(response.status, contract.llm_failure.status);
-  assert.deepEqual(await response.json(), contract.llm_failure.body);
+  assert.deepEqual(await response.json(), { detail: "Error llamando al LLM: corte" });
 });
 
 test("una petición que no cumple el esquema es un 422 que señala el campo", async () => {
@@ -85,9 +93,15 @@ test("POST /api/v1/estimate/stream emite el texto a trozos y termina con el cuer
   assert.deepEqual(done.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
 });
 
-test("un fallo del LLM en el stream termina con un evento error", async () => {
-  const events = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(FAILING_DESCRIPTION)));
-  assert.deepEqual(events, [{ event: "error", data: contract.llm_failure.body }]);
+test("en el stream, un fallo termina con un evento error que lleva el código que tendría /estimate", async () => {
+  const unavailable = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(FAILING_DESCRIPTION)));
+  assert.deepEqual(unavailable, [{ event: "error", data: { status: 503, detail: "Ningún proveedor del LLM disponible: fake:fake-model: boom" } }]);
+
+  const cut = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(MIDSTREAM_FAILING_DESCRIPTION)));
+  assert.deepEqual(cut, [
+    { event: "text", data: FAKE_TEXT_PARTS[0] },
+    { event: "error", data: { status: 502, detail: "Error llamando al LLM: corte" } },
+  ]);
 });
 
 test("POST /api/v1/prompt devuelve el prompt renderizado sin llamar al modelo", async () => {

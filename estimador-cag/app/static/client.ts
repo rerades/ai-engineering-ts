@@ -74,7 +74,7 @@ async function post(path: "/estimate/stream" | "/prompt", request: EstimationReq
 type SseEvent =
   | { event: "text"; data: string }
   | { event: "done"; data: EstimationResponse }
-  | { event: "error"; data: { detail: string } };
+  | { event: "error"; data: { status: 502 | 503; detail: string } };
 
 // Cada evento SSE es un bloque "event: …\ndata: …" terminado en línea en blanco.
 async function* sseEvents(response: Response): AsyncGenerator<SseEvent> {

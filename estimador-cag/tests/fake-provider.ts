@@ -2,7 +2,10 @@ import type { EstimationRequest } from "../app/schemas.ts";
 import type { Completion, Prompt, Provider, StreamItem } from "../app/services/providers.ts";
 
 export const FAKE_TEXT_PARTS = ["## Estimación", " de prueba"];
+/** El proveedor falla al recibir la petición, antes del primer trozo (como un 500 o un timeout). */
 export const FAILING_DESCRIPTION = "boom: esta descripción hace fallar al proveedor falso";
+/** El proveedor emite el primer trozo y luego se corta. */
+export const MIDSTREAM_FAILING_DESCRIPTION = "corte: el proveedor falso se cae a mitad del stream";
 
 /** Una petición válida con la descripción dada (mínimo 20 caracteres). */
 export const estimationRequest = (description: string, overrides: Partial<EstimationRequest> = {}): EstimationRequest => ({
@@ -16,21 +19,29 @@ export const estimationRequest = (description: string, overrides: Partial<Estima
 export class FakeProvider implements Provider {
   calls = 0;
   lastPrompt: Prompt | undefined;
+  readonly label: string;
 
-  private completion(prompt: Prompt): Completion {
-    this.calls += 1;
-    this.lastPrompt = prompt;
-    if (prompt.userPrompt.includes(FAILING_DESCRIPTION)) throw new Error("boom");
-    return { text: FAKE_TEXT_PARTS.join(""), model: "fake-model", inputTokens: 10, outputTokens: 5, costUsd: 0.001, cached: false };
-  }
-
-  async complete(prompt: Prompt): Promise<Completion> {
-    return this.completion(prompt);
+  constructor(label = "fake:fake-model") {
+    this.label = label;
   }
 
   async *stream(prompt: Prompt): AsyncGenerator<StreamItem> {
-    const completion = this.completion(prompt);
-    for (const text of FAKE_TEXT_PARTS) yield { kind: "text", text };
+    this.calls += 1;
+    this.lastPrompt = prompt;
+    if (prompt.userPrompt.includes(FAILING_DESCRIPTION)) throw new Error("boom");
+    const [first = "", ...rest] = FAKE_TEXT_PARTS;
+    yield { kind: "text", text: first };
+    if (prompt.userPrompt.includes(MIDSTREAM_FAILING_DESCRIPTION)) throw new Error("corte");
+    for (const text of rest) yield { kind: "text", text };
+    const completion: Completion = {
+      text: FAKE_TEXT_PARTS.join(""),
+      provider: "openai",
+      model: "fake-model",
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.001,
+      cached: false,
+    };
     yield { kind: "done", completion };
   }
 }

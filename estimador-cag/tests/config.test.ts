@@ -11,10 +11,10 @@ test("exige la clave del proveedor elegido", () => {
 test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por defecto del SDK", () => {
   const settings = parseSettings({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant", ANTHROPIC_BASE_URL: "", PORT: "8001" });
   assert.deepEqual(settings, {
-    llmProvider: "anthropic",
-    llmModel: "gpt-4o-mini",
-    apiKey: "sk-ant",
-    baseUrl: undefined,
+    primary: { provider: "anthropic", model: "gpt-4o-mini", apiKey: "sk-ant", baseUrl: undefined },
+    fallback: undefined,
+    llmRetries: 1,
+    llmTimeoutMs: 30_000,
     appEnv: "development",
     promptVersion: "v1",
     port: 8001,
@@ -24,4 +24,36 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
 test("PROMPT_VERSION tiene que ser una carpeta vN", () => {
   assert.equal(parseSettings({ OPENAI_API_KEY: "sk", PROMPT_VERSION: "v2" }).promptVersion, "v2");
   assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", PROMPT_VERSION: "../../etc" }), /PROMPT_VERSION debe ser/);
+});
+
+test("el respaldo usa la clave y la URL de su proveedor, y su propio modelo", () => {
+  const settings = parseSettings({
+    OPENAI_API_KEY: "sk-or",
+    FALLBACK_PROVIDER: "anthropic",
+    FALLBACK_MODEL: "claude-haiku-5-5",
+    ANTHROPIC_API_KEY: "sk-or",
+    ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
+  });
+  assert.deepEqual(settings.fallback, {
+    provider: "anthropic",
+    model: "claude-haiku-5-5",
+    apiKey: "sk-or",
+    baseUrl: "https://openrouter.ai/api",
+  });
+});
+
+test("sin FALLBACK_PROVIDER no hay respaldo; con él, faltan el modelo o la clave es un error", () => {
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", FALLBACK_PROVIDER: "" }).fallback, undefined);
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", FALLBACK_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk" }), /Falta FALLBACK_MODEL/);
+  assert.throws(
+    () => parseSettings({ OPENAI_API_KEY: "sk", FALLBACK_PROVIDER: "anthropic", FALLBACK_MODEL: "claude-haiku-5-5" }),
+    /Falta ANTHROPIC_API_KEY para FALLBACK_PROVIDER=anthropic/,
+  );
+});
+
+test("LLM_RETRIES es un entero ≥ 0 y LLM_TIMEOUT van en segundos", () => {
+  const settings = parseSettings({ OPENAI_API_KEY: "sk", LLM_RETRIES: "0", LLM_TIMEOUT: "2.5" });
+  assert.deepEqual([settings.llmRetries, settings.llmTimeoutMs], [0, 2500]);
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", LLM_RETRIES: "-1" }));
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", LLM_TIMEOUT: "0" }));
 });

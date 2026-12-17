@@ -45,7 +45,7 @@ test("caché exact-match (normal y streaming)", async () => {
   assert.deepEqual(texts, FAKE_TEXT_PARTS, "en un miss el texto llega a trozos");
   assert.ok((await estimator.generateEstimation(B)).cached, "la llamada normal reutiliza lo que cacheó el streaming");
 
-  settings.llmModel = "otro-modelo";
+  settings.primary.model = "otro-modelo";
   assert.ok(!(await estimator.generateEstimation(A)).cached, "cambiar de modelo es otra clave");
   assert.equal(calls(), 3);
 });
