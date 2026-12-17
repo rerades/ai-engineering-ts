@@ -47,7 +47,9 @@ const estimateStreamRoute = createRoute({
   path: "/estimate/stream",
   tags: ["estimations"],
   description:
-    "Server-Sent Events: un evento final `done` con el mismo cuerpo que /estimate. " +
+    "Server-Sent Events: `partial` con el objeto a medias del intento en curso (sin validar), `retry` con " +
+    "`{attempt, max_attempts, errors}` cuando una respuesta no cumple el esquema (lo parcial anterior ya no vale) " +
+    "y un evento final `done` con el mismo cuerpo que /estimate; en un hit de caché, `done` es el único evento. " +
     "Si el LLM falla, el último evento es `error` con `{status, detail}`: status es el código que habría dado /estimate (502 o 503).",
   request: estimationInput,
   responses: {
@@ -110,8 +112,11 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
         try {
           for await (const item of estimator.streamEstimation(request, version)) {
             if (stream.aborted) break; // cierra el generador y, con él, la llamada al proveedor
-            // ponytail: los retry no salen al cliente hasta la unidad 3 (JSON parcial), que les da evento propio
-            if (item.kind === "done") await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
+            if (item.kind === "partial") await stream.writeSSE({ event: "partial", data: JSON.stringify(item.value) });
+            else if (item.kind === "retry") {
+              const { attempt, maxAttempts, errors } = item;
+              await stream.writeSSE({ event: "retry", data: JSON.stringify({ attempt, max_attempts: maxAttempts, errors }) });
+            } else await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
           }
         } catch (error) {
           await stream.writeSSE({ event: "error", data: JSON.stringify(llmError(error)) });

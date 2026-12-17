@@ -9,6 +9,7 @@ import { StructuredOutputError, streamStructured } from "./structured.ts";
 export type Estimation = { readonly result: EstimationResult; readonly promptVersion: string; readonly cached: CacheKind | null };
 
 export type EstimationStreamItem =
+  | { readonly kind: "partial"; readonly value: unknown }
   | { readonly kind: "retry"; readonly attempt: number; readonly maxAttempts: number; readonly errors: string[] }
   | { readonly kind: "done"; readonly estimation: Estimation };
 
@@ -19,8 +20,8 @@ export type Estimator = {
   /** Lo mismo que streamEstimation, pero solo el resultado final. */
   generateEstimation(request: EstimationRequest, version?: string): Promise<Estimation>;
   /**
-   * Emite un retry por cada respuesta que no validó y, como último elemento, la Estimation.
-   * En un hit de caché no se llama al LLM.
+   * Emite el objeto parcial a medida que llega, un retry por cada respuesta que no validó y, como último
+   * elemento, la Estimation. En un hit de caché no se llama al LLM y solo sale la Estimation.
    */
   streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
 };
@@ -73,7 +74,9 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
     const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
     try {
       for await (const event of streamStructured(provider, chat, EstimationResult, settings.structuredMaxAttempts)) {
-        if (event.kind === "retry") {
+        if (event.kind === "partial") {
+          yield event;
+        } else if (event.kind === "retry") {
           logAttempt(event.attempt, false, event.completion);
           yield { kind: "retry", attempt: event.attempt, maxAttempts: event.maxAttempts, errors: event.errors };
         } else {

@@ -4,11 +4,14 @@
  * El formato nativo del proveedor garantiza la forma; los refine (sumas, "Out of scope:") solo los ve zod.
  */
 
+// Exportado por el SDK de OpenAI (está en su package.json), aunque bajo _vendor: lo usa su propio streaming.
+import { partialParse } from "openai/_vendor/partial-json-parser/parser.mjs";
 import type { z } from "zod";
 
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 
 export type StructuredEvent<T> =
+  | { readonly kind: "partial"; readonly value: unknown } // el objeto a medias del intento en curso, sin validar
   | { readonly kind: "retry"; readonly attempt: number; readonly maxAttempts: number; readonly errors: string[]; readonly completion: Completion }
   | { readonly kind: "result"; readonly value: T; readonly attempts: number; readonly completion: Completion };
 
@@ -34,15 +37,31 @@ function validate<T>(schema: z.ZodType<T>, text: string): { ok: true; value: T }
   return { ok: false, errors: parsed.error.issues.map(({ path, message }) => (path.length ? `${path.join(".")}: ${message}` : message)) };
 }
 
-async function complete(provider: Provider, prompt: ChatPrompt, schema: z.ZodType): Promise<Completion> {
-  for await (const item of provider.stream(prompt, schema)) if (item.kind === "done") return item.completion;
+/** Un intento: emite un partial cada vez que el texto acumulado da un objeto nuevo, y devuelve el Completion. */
+async function* attemptOnce(provider: Provider, prompt: ChatPrompt, schema: z.ZodType): AsyncGenerator<{ kind: "partial"; value: unknown }, Completion> {
+  let text = "";
+  let last = "";
+  for await (const item of provider.stream(prompt, schema)) {
+    if (item.kind === "done") return item.completion;
+    text += item.text;
+    let value: unknown;
+    try {
+      value = partialParse(text);
+    } catch {
+      continue; // aún no parece JSON (o no lo es: lo dirá la validación del intento)
+    }
+    const serialized = JSON.stringify(value);
+    if (serialized === last) continue;
+    last = serialized;
+    yield { kind: "partial", value };
+  }
   throw new Error("El proveedor cerró el streaming sin el Completion final");
 }
 
 export async function* streamStructured<T>(provider: Provider, prompt: ChatPrompt, schema: z.ZodType<T>, maxAttempts: number): AsyncGenerator<StructuredEvent<T>> {
   let messages = prompt.messages;
   for (let attempt = 1; ; attempt++) {
-    const completion = await complete(provider, { system: prompt.system, messages }, schema);
+    const completion = yield* attemptOnce(provider, { system: prompt.system, messages }, schema);
     const validation = validate(schema, completion.text);
     if (validation.ok) {
       yield { kind: "result", value: validation.value, attempts: attempt, completion };

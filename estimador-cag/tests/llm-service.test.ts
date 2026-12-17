@@ -68,14 +68,26 @@ test("una respuesta que nunca valida agota STRUCTURED_MAX_ATTEMPTS, lanza Struct
   assert.equal(calls(), 4, "lo que no validó no está en la caché");
 });
 
-test("un reintento de validación sale en el stream antes del resultado", async () => {
-  const provider = new ScriptedProvider([JSON.stringify({ ...FAKE_RESULT, total_hours: 1 }), JSON.stringify(FAKE_RESULT)]);
+test("el stream emite los parciales de cada intento, el reintento entre ellos y el resultado al final", async () => {
+  const bad = { ...FAKE_RESULT, total_hours: 1 };
+  const provider = new ScriptedProvider([JSON.stringify(bad), JSON.stringify(FAKE_RESULT)]);
   const { items, estimation } = await collect(createEstimator({ settings: parseSettings({ OPENAI_API_KEY: "fake" }), provider }), A);
   assert.deepEqual(
     items.map(({ kind }) => kind),
-    ["retry", "done"],
+    ["partial", "retry", "partial", "done"],
   );
+  assert.deepEqual(items[0], { kind: "partial", value: bad });
   assert.deepEqual(estimation.result, FAKE_RESULT);
+});
+
+test("un hit de caché no emite parciales: solo el done", async () => {
+  const estimator = createEstimator({ settings: parseSettings({ OPENAI_API_KEY: "fake" }), provider: new FakeProvider() });
+  await estimator.generateEstimation(A);
+  const { items } = await collect(estimator, A);
+  assert.deepEqual(
+    items.map(({ kind }) => kind),
+    ["done"],
+  );
 });
 
 test("cada intento deja un llm_call con su número, si validó, sus tokens y su coste", async (t) => {

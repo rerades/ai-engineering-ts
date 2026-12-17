@@ -18,7 +18,7 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResult` (con sus reglas de negocio), `EstimationResponse`, `PromptPreview` y sus enums |
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
 | `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match del resultado validado y una línea de log JSON por intento |
-| `app/services/structured.ts` | `streamStructured`: valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
+| `app/services/structured.ts` | `streamStructured`: emite el objeto parcial mientras llega, valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream(prompt, esquema)`), salida estructurada nativa de cada uno, reintentos del SDK y `withFallback` al proveedor de respaldo |
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
@@ -84,7 +84,9 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 
 | Evento | `data` |
 |---|---|
-| `done` | El mismo JSON que `/estimate`. Es el último evento |
+| `partial` | El `EstimationResult` a medias del intento en curso, sin validar: los campos van apareciendo y las fases, de una en una. Un string puede llegar cortado; un número, no (llega entero o no llega) |
+| `retry` | `{"attempt": 1, "max_attempts": 6, "errors": ["…"]}`: el intento no cumplió el esquema y se repite. Lo parcial anterior ya no vale |
+| `done` | El mismo JSON que `/estimate`. Es el último evento; en un hit de caché, el único |
 | `error` | `{"status": 503 \| 502, "detail": "…"}`, si el LLM falla: `status` es el código que habría dado `/estimate` |
 
 Las tres rutas aceptan `?prompt_version=v2` para elegir la versión del prompt. Sin la query se usa `PROMPT_VERSION`, y una versión que no existe es un 422 con `loc: ["query", "prompt_version"]`.
@@ -107,6 +109,8 @@ La respuesta del modelo es un JSON con este esquema (`EstimationResult` en `app/
 | `team` | Equipo recomendado |
 
 Cada proveedor recibe el esquema con su formato nativo: `response_format` (`zodResponseFormat`, json_schema estricto) en OpenAI y `output_config.format` (`zodOutputFormat`) en Anthropic. Eso garantiza la forma. Las reglas que cruzan campos (las sumas, y que `confidence_pct < 30` implique `Out of scope:`) solo las comprueba zod. Si la respuesta no las cumple, o no es JSON, se le devuelve al modelo con los errores y lo vuelve a intentar, hasta `STRUCTURED_MAX_ATTEMPTS` (por defecto 6). Al agotarlos, 502.
+
+Los `partial` salen de `partialParse`, el parser de JSON incompleto que trae el SDK de OpenAI, aplicado al texto acumulado del intento. Solo se emite un `partial` cuando el objeto cambia.
 
 `output_format` ya no cambia la forma de la respuesta, solo cómo la reparte el modelo y cómo la pinta el formulario: `phases_table` en tabla, `line_items` como partidas y `narrative` con el resumen en párrafos.
 
