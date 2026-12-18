@@ -104,6 +104,47 @@ export function detectAnchors(text: string): AnchorRule[] {
   );
 }
 
+/** Para quién se escribe la estimación: cambia el enfoque del prompt (bloque <audience>, v6). */
+export const Tier = z.enum(["executive", "pm", "developer", "default"]).openapi("Tier");
+export type Tier = z.infer<typeof Tier>;
+
+/** La regla que decidió el tier: lo que explica en el panel por qué salió ese y no otro. */
+export const TierRule = z
+  .enum(["explicit_override", "nda_detected", "regulatory_context", "technical_audience", "low_budget_pm", "default"])
+  .openapi("TierRule");
+export type TierRule = z.infer<typeof TierRule>;
+
+export type TierResolution = { readonly tier: Tier; readonly rule: TierRule };
+
+// Los patrones de la versión Python, más sus equivalentes en español (el formulario es en español).
+const NDA = /\b(?:nda|non[- ]?disclosure|confidential|under embargo|legal hold|confidencial(?:idad)?|bajo embargo)\b/i;
+const REGULATORY = /\b(?:hipaa|gdpr|sox|pci[- ]?dss|fda|iso[- ]?27001|ccpa|rgpd|lopdgdd)\b/i;
+const DEV_KEYWORDS = /\b(?:docker|kubernetes|k8s|microservices?|microservicios?|terraform|iac|helm|grpc|graphql|kafka|airflow|spark|rabbitmq)\b/gi;
+
+/** En orden: la primera que se cumple decide. Si no se cumple ninguna, el tier es default. */
+// ponytail: regex sin negación ni contexto ("no hay NDA" también da executive); como en la versión Python.
+const TIER_RULES: readonly { name: TierRule; tier: Tier; matches(transcript: string, metadata: ProjectMetadata): boolean }[] = [
+  { name: "nda_detected", tier: "executive", matches: (text, { agreed_scope }) => [text, agreed_scope ?? ""].some((t) => NDA.test(t)) },
+  {
+    name: "regulatory_context",
+    tier: "executive",
+    matches: (text, { agreed_scope, mentioned_technologies }) => [text, agreed_scope ?? "", ...mentioned_technologies].some((t) => REGULATORY.test(t)),
+  },
+  // Dos palabras técnicas distintas como mínimo: una sola ("desplegamos con docker") es demasiado ruido.
+  { name: "technical_audience", tier: "developer", matches: (text) => new Set(text.match(DEV_KEYWORDS)?.map((word) => word.toLowerCase())).size >= 2 },
+  { name: "low_budget_pm", tier: "pm", matches: (_, { assumed_team_size }) => assumed_team_size !== null && assumed_team_size <= 2 },
+];
+
+/**
+ * El tier del turno: el que elige quien llama (`override`) gana siempre; si no, el de la primera regla que se
+ * cumple con la transcripción del turno (con sus adjuntos) y los metadatos acumulados; si no, default.
+ */
+export function resolveTier(transcript: string, metadata: ProjectMetadata, override?: Tier): TierResolution {
+  if (override) return { tier: override, rule: "explicit_override" };
+  const rule = TIER_RULES.find(({ matches }) => matches(transcript, metadata));
+  return rule ? { tier: rule.tier, rule: rule.name } : { tier: "default", rule: "default" };
+}
+
 /**
  * Un turno. `user` y `result` son lo que se envió y lo que respondió el modelo; se guardan en pareja para que al
  * recortar nunca quede un assistant sin su user (los proveedores exigen que alternen). `transcript` es lo que
@@ -173,7 +214,8 @@ export class ConversationHistory {
   }
 }
 
-export type Session = { readonly id: string; readonly history: ConversationHistory; metadata: ProjectMetadata };
+/** `tier`: el que se resolvió en el último turno y la regla que lo decidió; null hasta el primero. */
+export type Session = { readonly id: string; readonly history: ConversationHistory; metadata: ProjectMetadata; tier: TierResolution | null };
 
 /**
  * Las sesiones viven en la memoria del proceso: se pierden al reiniciar y, con varios procesos, cada uno
@@ -190,7 +232,7 @@ export class SessionStore {
   }
 
   create(): Session {
-    const session: Session = { id: randomUUID(), history: new ConversationHistory(this.#maxTurns), metadata: EMPTY_METADATA };
+    const session: Session = { id: randomUUID(), history: new ConversationHistory(this.#maxTurns), metadata: EMPTY_METADATA, tier: null };
     this.#sessions.set(session.id, session);
     return session;
   }
