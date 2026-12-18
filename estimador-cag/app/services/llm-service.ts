@@ -17,7 +17,7 @@ import {
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
 import { type CacheKind, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
-import { isEmpty, mergeMetadata, ProjectMetadata, type Session } from "../sessions.ts";
+import { detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, type Session } from "../sessions.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
 
@@ -277,6 +277,7 @@ export function createEstimator({
         prompt_version: prompt.version,
         prompt_hash: prompt.hash,
         history_turns: session.history.turns.length,
+        history_anchors: session.history.anchors.length,
         metadata_empty: isEmpty(session.metadata),
       };
       // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
@@ -296,7 +297,9 @@ export function createEstimator({
         await cache?.save(result);
       }
       // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
-      session.history.append({ user: prompt.user, assistant: JSON.stringify(result) });
+      // Las anclas se buscan en lo que escribió el cliente, no en el prompt: el texto de la plantilla podría cumplir
+      // alguna regla y los adjuntos anclarían documentos enteros.
+      session.history.append({ user: prompt.user, result, transcript: description, anchor: detectAnchors(transcript) });
       session.metadata = await updateMetadata(session, description, result);
       return { result, promptVersion: prompt.version, cached };
     },

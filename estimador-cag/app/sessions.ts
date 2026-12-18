@@ -1,16 +1,17 @@
 /**
  * Sesiones conversacionales: el historial (lo que se dijo) y project_metadata (lo que se sabe del proyecto).
  *
- * El historial es una ventana de los últimos turnos: el modelo ve las conversaciones recientes tal cual y
- * olvida las antiguas. project_metadata no caduca: son los hechos que un segundo LLM extrae de cada turno
- * y que se inyectan en el system, que se regenera en cada turno. Así un dato del primer turno (el nombre del
- * proyecto) sigue en el prompt aunque su turno haya salido de la ventana.
+ * El historial tiene tres partes: una ventana con los últimos turnos, literales; los turnos anclados, que
+ * recogen un compromiso firme (NDA, presupuesto cerrado…) y siguen literales al salir de la ventana; y un
+ * resumen acumulado de los demás turnos que salieron. project_metadata no caduca: son los hechos que un
+ * segundo LLM extrae de cada turno y que se inyectan en el system, que se regenera en cada turno.
  */
 
 import { randomUUID } from "node:crypto";
 
 import { z } from "@hono/zod-openapi";
 
+import type { EstimationResult } from "./schemas.ts";
 import type { ChatPrompt } from "./services/providers.ts";
 
 export const ProjectMetadata = z
@@ -49,14 +50,83 @@ export function mergeMetadata(previous: ProjectMetadata, update: ProjectMetadata
   };
 }
 
-/** Un turno: lo que se envió como user y lo que respondió el modelo. Se guardan en pareja para que al
- * recortar la ventana nunca quede un assistant sin su user (los proveedores exigen que alternen). */
-export type Turn = { readonly user: string; readonly assistant: string };
+/** Lo que devuelve el resumidor: el resumen acumulado de los turnos que salieron de la ventana. */
+export const ConversationSummary = z.object({ summary: z.string().min(1).max(4000) });
 
-// ponytail: la ventana cuenta turnos, no tokens; con adjuntos grandes un turno pesa mucho. Contar tokens
-// (o resumir lo que sale de la ventana) si el prompt empieza a acercarse al contexto del modelo.
+/**
+ * Las frases que anclan un turno: un compromiso que el resto de la conversación no puede olvidar. En español
+ * (el formulario) y en inglés. Exigen el verbo del compromiso ("firmado el NDA", no solo "NDA"): un falso
+ * positivo engorda el prompt para siempre, uno negativo solo manda el turno al resumen.
+ */
+// ponytail: regex sobre una lista corta; se escapan las paráfrasis ("ya tenemos el papel de confidencialidad").
+// Un clasificador LLM (opcional en la versión Python) cuesta una llamada por turno; añadirlo si se escapan muchas.
+const ANCHOR_RULES = {
+  nda: /\b(?:firm\p{L}*|signed|countersigned)\s+(?:(?:el|un|the|an?|our)\s+)?(?:nda|acuerdo\s+de\s+confidencialidad|non[- ]?disclosure)|\b(?:nda|acuerdo\s+de\s+confidencialidad)\s+(?:ya\s+)?(?:est[áa]\s+|is\s+)?(?:firmado|signed)|\b(?:bajo|under)\s+(?:an?\s+)?nda\b/giu,
+  signed_contract:
+    /\b(?:firm\p{L}*|signed|countersigned)\s+(?:(?:el|la|un|una|the|an?|our)\s+)?(?:contrato|sow|msa|contract|statement\s+of\s+work)|\b(?:contrato|sow|msa|contract)\s+(?:ya\s+)?(?:est[áa]\s+|is\s+)?(?:firmad[oa]|signed)/giu,
+  scope_frozen:
+    /\balcance\s+(?:ya\s+)?(?:est[áa]\s+|queda\s+|es\s+)?(?:cerrado|congelado|fijo|fijado|definitivo)|(?:cerrado|congelado|cerramos|congelamos)\s+el\s+alcance|\bscope\s+(?:is\s+)?(?:frozen|locked|final|fixed)/giu,
+  budget_locked:
+    /\bpresupuesto\s+(?:ya\s+)?(?:est[áa]\s+|queda\s+|es\s+)?(?:cerrado|aprobado|fijo|fijado|congelado|bloqueado)|\b(?:tope|l[íi]mite\s+de\s+presupuesto)\s+(?:de|en)\s+[\d.,]+\s*(?:k|mil)?\s*(?:€|eur)|\bbudget\s+(?:is\s+)?(?:locked|fixed|approved|capped|frozen)|\b(?:budget\s+)?(?:cap|ceiling)\s+(?:of|at)\s+[€$£]?\s?\d/giu,
+  compliance: /\b(?:rgpd|gdpr|lopdgdd|hipaa|pci[- ]?dss|iso[- ]?27001|ens)\b|esquema\s+nacional\s+de\s+seguridad/giu,
+  deadline_hard:
+    /\b(?:fecha\s+(?:l[íi]mite|tope)|plazo)\s+(?:es\s+)?(?:inamovible|innegociable)|\b(?:tiene|tienen|tenemos|debe|deben)\s+que\s+(?:salir|lanzarse|entregarse|estar\s+en\s+producci[óo]n)\s+antes\s+del?\b|\bhard\s+deadline|\bmust\s+(?:go\s+live|ship|launch)\s+(?:by|before)\b/giu,
+  explicit_commitment:
+    /\bnos\s+(?:hemos\s+)?comprometi(?:mos|do)\s+a|\b(?:el|la)\s+cliente\s+(?:ha\s+)?(?:acept(?:ó|o|ado)|aprob(?:ó|o|ado))|\b(?:we|the\s+(?:client|customer))\s+(?:have\s+|has\s+)?(?:agreed|committed)\s+to\b|\bcontractually\s+(?:bound|required|obliged)/giu,
+} satisfies Record<string, RegExp>;
+
+export type AnchorRule = keyof typeof ANCHOR_RULES;
+
+const NEGATIONS = new Set(["no", "sin", "ni", "nunca", "jamás", "not", "never", "without"]);
+
+/**
+ * Una coincidencia no cuenta si alguna de las tres palabras anteriores, en la misma frase, es una negación
+ * ("todavía no hemos firmado el NDA", "we haven't signed the contract", "no aplica el RGPD").
+ */
+// ponytail: tres palabras de contexto; una negación más lejana ("no sé si os lo dije, pero firmamos el NDA" sí
+// ancla, bien) o una doble negación se escapan. Suficiente para no anclar lo que el cliente niega de forma directa.
+function negated(text: string, index: number): boolean {
+  const clause = text.slice(0, index).split(/[.;:!?,\n]/).at(-1) ?? "";
+  return clause
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(-3)
+    .some((word) => NEGATIONS.has(word) || word.endsWith("n't"));
+}
+
+/** Las reglas que cumple el texto del cliente, en el orden de la tabla. Vacío: no es un turno anclado. */
+export function detectAnchors(text: string): AnchorRule[] {
+  return (Object.keys(ANCHOR_RULES) as AnchorRule[]).filter((rule) =>
+    [...text.matchAll(ANCHOR_RULES[rule])].some((match) => !negated(text, match.index)),
+  );
+}
+
+/**
+ * Un turno. `user` y `result` son lo que se envió y lo que respondió el modelo; se guardan en pareja para que al
+ * recortar nunca quede un assistant sin su user (los proveedores exigen que alternen). `transcript` es lo que
+ * escribió el cliente, con el texto de los adjuntos, sin la plantilla: lo que lee el resumidor. `anchor`, las
+ * reglas que cumplió el texto del cliente al crear el turno (sin los adjuntos: un contrato adjunto anclaría
+ * 20.000 caracteres para siempre).
+ */
+export type Turn = {
+  readonly user: string;
+  readonly result: EstimationResult;
+  readonly transcript: string;
+  readonly anchor: readonly AnchorRule[];
+};
+
+/**
+ * La ventana de los últimos `maxTurns` turnos, los anclados que ya salieron de ella y el resumen de los demás.
+ * No llama a ningún LLM: append devuelve los turnos que salen y el servicio decide qué hacer con ellos.
+ */
+// ponytail: la ventana cuenta turnos, no tokens, y los anclados no salen nunca; con muchos anclajes o adjuntos
+// grandes el prompt crece sin tope. Contar tokens o limitar los anclados si se acerca al contexto del modelo.
 export class ConversationHistory {
   readonly maxTurns: number;
+  /** El resumen acumulado de los turnos normales que salieron de la ventana; null hasta que sale el primero. */
+  summary: string | null = null;
+  #anchors: Turn[] = [];
   #turns: Turn[] = [];
 
   constructor(maxTurns: number) {
@@ -67,19 +137,33 @@ export class ConversationHistory {
     return this.#turns;
   }
 
-  /** Añade el turno y descarta los más antiguos que no caben en la ventana. */
-  append(turn: Turn): void {
-    this.#turns = [...this.#turns, turn].slice(-this.maxTurns);
+  get anchors(): readonly Turn[] {
+    return this.#anchors;
   }
 
-  /** El system de este turno, los turnos de la ventana y el mensaje actual: lo que recibe el proveedor. */
+  /**
+   * Añade el turno a la ventana. Los que ya no caben salen por el principio: los anclados pasan a `anchors`, en
+   * orden, y los demás se devuelven para que el servicio los resuma.
+   */
+  append(turn: Turn): Turn[] {
+    const all = [...this.#turns, turn];
+    const evicted = all.slice(0, -this.maxTurns);
+    this.#turns = all.slice(-this.maxTurns);
+    this.#anchors.push(...evicted.filter(({ anchor }) => anchor.length > 0));
+    return evicted.filter(({ anchor }) => anchor.length === 0);
+  }
+
+  /**
+   * Lo que recibe el proveedor: el system, los turnos anclados, los de la ventana y el mensaje actual. Todo son
+   * parejas user/assistant, así que los roles alternan. El resumen no va aquí: va en el system (prompt v5).
+   */
   toChatPrompt(system: string, user: string): ChatPrompt {
     return {
       system,
       messages: [
-        ...this.#turns.flatMap(({ user, assistant }) => [
+        ...[...this.#anchors, ...this.#turns].flatMap(({ user, result }) => [
           { role: "user" as const, content: user },
-          { role: "assistant" as const, content: assistant },
+          { role: "assistant" as const, content: JSON.stringify(result) },
         ]),
         { role: "user", content: user },
       ],
