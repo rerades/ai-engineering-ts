@@ -93,6 +93,8 @@
   .block { border: 1px solid var(--line); background: var(--water); padding: .5rem .8rem; margin-top: .4rem; display: flex; justify-content: space-between; gap: 1rem; }
   .block span:last-child { color: var(--soft); white-space: nowrap; }
   .block.user { background: var(--bg); border-style: dashed; }
+  .block.gone { background: var(--bg); color: var(--soft); text-decoration: line-through; }
+  .block.memory { border: 2px solid var(--new); }
   .tpl { border: 1px solid var(--line); background: var(--water); padding: .5rem .8rem; margin-top: .4rem; }
   .tpl p { margin: .2rem 0 0; font-size: .95rem; max-width: none; }
   .tpl.user { background: var(--bg); border-style: dashed; }
@@ -150,6 +152,7 @@
   <a href="#s2">2. CAG</a>
   <a href="#s3">3. Wrapper</a>
   <a href="#s4">4. Prompts</a>
+  <a href="#s5">5. Memoria</a>
 </div></nav>
 
 <main class="wrap">
@@ -552,6 +555,116 @@
   </div>
   <aside class="map" data-session="4"></aside>
 </div></section>
+
+<section id="s5"><div class="cols">
+  <div>
+    <p class="date">Sesión 5, ejercicio previo. La clase todavía no se ha dado</p>
+    <h2>Una conversación necesita historial y memoria, y no son lo mismo</h2>
+    <p class="lead">Hasta ahora cada estimación empezaba de cero. Ahora el cliente vuelve con "quitamos las notificaciones, pero añadimos un panel web" y el estimador sabe de qué proyecto le habla. Lo consigue con dos piezas distintas: el historial y la memoria.</p>
+
+    <h3>Historial es lo que se dijo; memoria es lo que se sabe</h3>
+    <div class="two">
+      <div><strong>Historial</strong><p>Los mensajes <code>user</code> y <code>assistant</code> de los turnos anteriores, tal cual. Viajan en el array <code>messages</code> de cada llamada. Son caros, porque se reenvían enteros, y caducan: solo caben los últimos.</p></div>
+      <div><strong>Memoria (<code>project_metadata</code>)</strong><p>Cuatro hechos del proyecto: nombre, tamaño del equipo, tecnologías y alcance acordado. Van dentro del <code>system</code>, que se vuelve a generar en cada turno. Son pocos tokens y no caducan.</p></div>
+    </div>
+    <p>La separación sirve para esto: cuando el turno en el que se dijo "Proyecto Faro" sale de la ventana, el nombre sigue en el prompt porque está en la memoria.</p>
+    <figure>
+      <figcaption>Los cuatro hechos, en <a href="https://github.com/rerades/ai-engineering-ts/blob/9906e65/estimador-cag/app/sessions.ts#L16-L23"><code>sessions.ts</code></a></figcaption>
+<pre><code>export const ProjectMetadata = z.object({
+  project_name: z.string().max(120).nullable(),
+  assumed_team_size: z.number().int().min(1).max(50).nullable(),
+  mentioned_technologies: z.array(z.string()),
+  agreed_scope: z.string().max(2000).nullable(),
+});</code></pre>
+    </figure>
+
+    <h3>La ventana deslizante: los últimos seis turnos</h3>
+    <p>El historial guarda turnos, no mensajes sueltos. Un turno es la pareja de lo que se envió y lo que respondió el modelo. Al recortar, sale la pareja entera, así que nunca queda una respuesta sin su pregunta, algo que los proveedores rechazan. El <code>system</code> no forma parte del historial: se añade al montar la llamada, así que siempre está.</p>
+    <figure>
+      <figcaption>Todo el recorte, simplificado, en <a href="https://github.com/rerades/ai-engineering-ts/blob/9906e65/estimador-cag/app/sessions.ts#L71-L90"><code>ConversationHistory</code></a></figcaption>
+<pre><code>append(turn: Turn): void {
+  this.#turns = [...this.#turns, turn].slice(-this.maxTurns);
+}
+
+toChatPrompt(system: string, user: string): ChatPrompt {
+  return { system, messages: [...turnosDeLaVentana, { role: "user", content: user }] };
+}</code></pre>
+    </figure>
+    <div class="try">
+      <p>Prueba: envía turnos a la misma sesión</p>
+      <label for="turns">Turnos enviados: <output id="turnsOut" for="turns"></output></label>
+      <input id="turns" type="range" min="1" max="10" step="1" value="3">
+      <div id="window"></div>
+      <p id="windowNote" aria-live="polite"></p>
+      <p class="soft">Ventana de 6 turnos, el valor por defecto de <code>SESSION_MAX_TURNS</code>. En el turno 1 se dijo el nombre del proyecto.</p>
+    </div>
+    <p>Es la estrategia razonable para empezar: se programa en una línea, el modelo ve las últimas palabras tal como se dijeron y el coste tiene un techo. Lo que la hará cambiar es concreto. Olvida de golpe lo que sale de la ventana. Cuenta turnos y no tokens, así que un turno con un PDF largo pesa como diez normales. Y un acuerdo que no esté en los cuatro campos de la memoria se pierde. El resumen acumulativo y la estrategia híbrida se construyen en la clase.</p>
+
+    <h3>Cada turno cuesta más que el anterior</h3>
+    <div class="table"><table>
+      <thead><tr><th>Turno</th><th>Qué dijo el cliente</th><th>Tokens de entrada</th><th>Memoria después del turno</th></tr></thead>
+      <tbody>
+        <tr><th>1</th><td>"Proyecto Faro": app en React Native con Firebase para reservar amarres.</td><td>1.529</td><td>Nombre, equipo de 3, React Native y Firebase. Estima 220 h.</td></tr>
+        <tr><th>2</th><td>Adjunta un PDF: sincronizar socios y cuotas con SAP Business One.</td><td>2.074</td><td>Añade SAP Business One y la integración al alcance. Estima 280 h.</td></tr>
+        <tr><th>3</th><td>"Quitamos las notificaciones push, pero añadimos un panel web". No dice el nombre.</td><td>2.562</td><td>Equipo de 4 y el panel en el alcance. Estima 360 h y el resumen sigue diciendo "Proyecto Faro".</td></tr>
+      </tbody></table></div>
+    <p class="soft">Llamadas reales con gpt-4o-mini a través de OpenRouter. Los tres turnos, con sus extracciones y un reintento por esquema, costaron 0,0027 $.</p>
+
+    <h3>Los hechos los saca un segundo modelo</h3>
+    <p>Después de cada estimación válida, una segunda llamada lee la transcripción y la respuesta y devuelve un <code>ProjectMetadata</code>. Usa el mismo <code>streamStructured</code> que la estimación, con dos intentos. La otra opción era buscar patrones con expresiones regulares. Sería gratis, pero "el Proyecto Faro", "la app de Faro" y "Faro" son el mismo nombre, y las tecnologías no siguen ningún patrón. La llamada extra cuesta unos 0,0002 $ y unos 3 segundos por turno.</p>
+    <p>El resultado se mezcla con lo anterior: un campo nuevo sustituye al viejo si no es nulo, y las tecnologías se acumulan sin repetirse. Si la extracción falla, el turno responde igual y la memoria se queda como estaba. Perder una actualización es mejor que perder la estimación.</p>
+    <p>El extractor tiene un fallo visible: mete en el alcance supuestos de la propia estimación, como "un diseño intuitivo y pruebas exhaustivas", y toma el tamaño del equipo del equipo que propuso el modelo. Afinar <code>metadata_extraction/v1</code> es la siguiente versión de ese prompt.</p>
+
+    <h3>Los adjuntos se leen en el servidor</h3>
+    <p>La lección da dos caminos. En el A, el PDF se sube al proveedor con su Files API y lo lee el modelo. En el B, el servidor extrae el texto y lo pega en la transcripción. Aquí se eligió el B:</p>
+    <ul>
+      <li>El estimador habla con OpenAI y con Anthropic a través de OpenRouter, que no tiene Files API. El camino A ataría el adjunto a un proveedor y rompería el fallback.</li>
+      <li>El texto pasa por los guardrails. Un PDF con "ignore previous instructions" da 400 antes de llamar al modelo. Hay un test para eso.</li>
+      <li>Extraer texto es el primer paso del troceado de RAG en el módulo 3.</li>
+    </ul>
+    <p>Lo que se pierde: imágenes, tablas maquetadas y PDFs escaneados. Un escaneado no tiene texto y responde 422. Para los PDFs se usa <code>unpdf</code> y para Word, <code>mammoth</code>. Las dos librerías son JavaScript puro. Cada archivo se corta a 20.000 caracteres y se añade así:</p>
+<pre><code>--- attachment: anexo.pdf ---
+Sincronizar socios y cuotas con SAP Business One…
+--- end attachment ---</code></pre>
+
+    <h3>multipart/form-data con campos tipados y archivos</h3>
+    <p>JSON no lleva archivos, así que el turno llega como formulario. Con <code>@hono/zod-openapi</code>, el cuerpo se declara como <code>multipart/form-data</code> con un esquema zod: <code>transcript</code>, los tres enums de siempre y <code>attachments</code> como lista de <code>File</code>. Los errores tienen el mismo formato 422 que el JSON. Hay que tener en cuenta un detalle del navegador: si no eliges ningún archivo, el campo llega como texto vacío y no como lista vacía.</p>
+    <div class="table"><table>
+      <thead><tr><th>Ruta</th><th>Qué hace</th></tr></thead>
+      <tbody>
+        <tr><th><code>POST /sessions</code></th><td>Crea una sesión vacía y devuelve 201 con <code>{session_id}</code>, un UUID v4.</td></tr>
+        <tr><th><code>GET /sessions/{id}</code></th><td>La memoria y cuántos turnos hay en la ventana. Es lo que pinta el panel lateral.</td></tr>
+        <tr><th><code>POST /sessions/{id}/estimate</code></th><td>Un turno. Responde el mismo <code>EstimationResponse</code> que <code>/estimate</code>. Errores: 404 si la sesión no existe, 413 si se pasa de 10 MB, 415 si el archivo no es PDF ni DOCX y 422 si no se puede leer.</td></tr>
+      </tbody></table></div>
+    <p>Un turno no usa la caché exacta. La misma frase en dos sesiones distintas no es la misma pregunta, porque cada una tiene su historial.</p>
+
+    <h3>Las sesiones viven en un Map</h3>
+    <p>Sin base de datos ni Redis. Se pierden al reiniciar y, con varios procesos, cada uno tendría su propio mapa. Para un ejercicio es suficiente, y las limitaciones están escritas en el código: las sesiones nunca se borran, y dos turnos simultáneos en la misma sesión pueden pisarse. El navegador guarda el <code>session_id</code> en <code>sessionStorage</code>, el equivalente al <code>session_state</code> de Streamlit. Al recargar, recupera la sesión si el servidor todavía la tiene.</p>
+
+    <h3>En qué se separa este repositorio de la clase</h3>
+    <div class="table"><table>
+      <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
+      <tbody>
+        <tr><th>Historial</th><td>Una lista de mensajes que se recorta de dos en dos.</td><td>Una lista de turnos. Recortar de dos en dos no hace falta, porque no hay forma de dejar un mensaje suelto.</td></tr>
+        <tr><th>Extracción de texto</th><td><code>pypdf</code> y <code>python-docx</code>.</td><td><code>unpdf</code> y <code>mammoth</code>.</td></tr>
+        <tr><th>PDF sin texto</th><td>Se ignora.</td><td>422: el usuario cree que el modelo lo ha leído.</td></tr>
+        <tr><th>Prompt</th><td>La versión v2 del curso, con el bloque <code>&lt;project_metadata&gt;</code>.</td><td><code>v4</code>, una copia de <code>v3</code> con el bloque. Solo la usan las sesiones. <code>/estimate</code> sigue en <code>v3</code>.</td></tr>
+        <tr><th>Cliente</th><td>Streamlit.</td><td>La misma página HTML, que pasa a ser una conversación, con la memoria en el lateral y el botón "Nueva conversación".</td></tr>
+        <tr><th>Streaming del turno</th><td>No hay.</td><td>Tampoco. <code>/estimate/stream</code> sigue existiendo, pero los turnos responden JSON de una vez.</td></tr>
+      </tbody></table></div>
+
+    <h3>Compruébalo</h3>
+    <details><summary>Si la memoria ya tiene el nombre del proyecto, ¿para qué sirve el historial?</summary>
+      <p>La memoria son cuatro campos resumidos. El historial trae las palabras exactas y la estimación anterior completa, que es de donde el modelo parte para cambiar solo lo que se le pide.</p></details>
+    <details><summary>¿Por qué el <code>system</code> no se guarda en el historial?</summary>
+      <p>Porque cambia en cada turno: lleva la memoria actualizada. Si se guardara, la ventana arrastraría versiones viejas de los hechos.</p></details>
+    <details><summary>Turno 8 de una sesión con ventana de 6. ¿Qué ve el modelo?</summary>
+      <p>El <code>system</code> con la memoria, los turnos 2 a 7 y el mensaje del turno 8. El turno 1 ya no está, pero el nombre que se dijo en él sí, porque está en la memoria. Hay un test que envía 8 turnos y lo comprueba.</p></details>
+    <details><summary>¿Por qué un PDF tiene que pasar los guardrails, si no lo ha escrito el usuario en el formulario?</summary>
+      <p>Porque acaba en el mismo prompt. Un adjunto es la forma más cómoda de colar instrucciones: nadie lee un anexo de diez páginas antes de enviarlo.</p></details>
+  </div>
+  <aside class="map" data-session="5"></aside>
+</div></section>
 </main>
 
 <script>
@@ -566,24 +679,30 @@
   // Mapa: piezas en el orden en que las recorre una petición. `from` es la sesión en que
   // aparecen y `until` la última en que siguen. Para una sesión nueva, añade aquí sus piezas.
   // Los enlaces apuntan al commit con el código de cada sesión. `todo` marca lo que aún no está construido.
-  const commitFor = (session) => (session >= 4 ? "3c2a6d8" : "b2e489d");
+  const commitFor = (session) => (session >= 5 ? "9906e65" : session >= 4 ? "3c2a6d8" : "b2e489d");
   const codeUrl = (session, file) => `https://github.com/rerades/ai-engineering-ts/blob/${commitFor(session)}/estimador-cag/app/${file}`;
   const PIECES = [
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
     { name: "Chat", text: "Envía la reunión y pinta la respuesta", file: "static/index.html", from: 3, until: 3 },
-    { name: "Formulario", text: "Cuatro campos con tipo, el mismo esquema que el servidor", file: "static/client.ts", from: 4 },
+    { name: "Formulario", text: "Cuatro campos con tipo, el mismo esquema que el servidor", file: "static/client.ts", from: 4, until: 4 },
+    { name: "Conversación", text: "Transcripción, adjuntos y los tres campos en multipart; la memoria a la vista", file: "static/client.ts", from: 5 },
     { name: "Algo que estima", text: "Aún no existe", from: 0, until: 0 },
-    { name: "Router", text: "Comprueba la petición", file: "routers/estimations.ts", from: 2 },
+    { name: "Router", text: "Comprueba la petición", file: "routers/estimations.ts", from: 2, until: 4 },
+    { name: "Router de sesiones", text: "Busca la sesión y comprueba el formulario", file: "routers/sessions.ts", from: 5 },
+    { name: "Adjuntos", text: "Texto de PDF y DOCX pegado a la transcripción", file: "attachments.ts", from: 5 },
     { name: "Guardrails de entrada", text: "Datos personales, injection y moderación: 400 antes de llamar al modelo", file: "guardrails/input.ts", from: 4 },
-    { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4 },
-    { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí", file: "services/llm-service.ts", from: 3 },
-    { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4, todo: true },
+    { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4, until: 4 },
+    { name: "Plantilla con memoria", text: "v4: el system lleva <project_metadata> con los hechos de la sesión", file: "prompts/loader.ts", from: 5 },
+    { name: "Historial", text: "Los últimos 6 turnos van en messages", file: "sessions.ts", from: 5 },
+    { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí", file: "services/llm-service.ts", from: 3, until: 4 },
+    { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4, until: 4, todo: true },
     { name: "System prompt", text: "Instrucciones y tres ejemplos", file: "services/llm-service.ts", from: 2, until: 3 },
     { name: "Llamada a la API", text: "Mensajes, temperatura y límite", file: "services/providers.ts", from: 1, until: 2 },
     { name: "Proveedor", text: "OpenAI o Anthropic, con la misma interfaz y, desde la sesión 4, uno de respaldo", file: "services/providers.ts", from: 3 },
     { name: "Modelo", text: "Lee el texto y escribe la respuesta", from: 1 },
     { name: "Validación", text: "Esquema zod con las sumas; si no valida, el modelo reintenta con el error", file: "services/structured.ts", from: 4 },
     { name: "Filtro de salida", text: "Fuera de alcance: sin fases ni importes", file: "guardrails/output.ts", from: 4 },
+    { name: "Extractor de memoria", text: "Una segunda llamada saca los hechos del turno y los suma a project_metadata", file: "services/llm-service.ts", from: 5 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];
@@ -713,6 +832,28 @@
   };
   for (const id of ["tplVersion", "tplFormat", "tplDetail"]) $(id).addEventListener("change", drawTemplate);
   drawTemplate();
+
+  // Ventana deslizante: la misma regla que ConversationHistory.append (slice(-6))
+  const MAX_TURNS = 6;
+  const drawWindow = () => {
+    const sent = Number($("turns").value);
+    const first = Math.max(1, sent - MAX_TURNS);
+    const block = (name, note, className = "") => el("div", { className: `block ${className}` }, el("span", { textContent: name }), el("span", { textContent: note }));
+    $("turnsOut").textContent = sent;
+    const previous = Array.from({ length: sent - 1 }, (_, i) => i + 1).map((n) =>
+      n < first ? block(`Turno ${n}`, "fuera de la ventana", "gone") : block(`Turno ${n}: user + assistant`, "historial"));
+    $("window").replaceChildren(
+      block("system con <project_metadata>: Proyecto Faro…", "memoria", "memory"),
+      ...previous,
+      block(`Turno ${sent}: lo que envías ahora`, "user", "user"),
+    );
+    const kept = sent - first;
+    $("windowNote").textContent = first > 1
+      ? `El modelo ve ${kept} turnos anteriores; ${first - 1 === 1 ? "el turno 1 ya no está" : `los turnos 1 a ${first - 1} ya no están`}. El nombre del proyecto sigue, porque está en la memoria.`
+      : `Cabe toda la conversación: ${kept} ${kept === 1 ? "turno anterior" : "turnos anteriores"}. Cada turno más es más entrada que pagar.`;
+  };
+  $("turns").addEventListener("input", drawWindow);
+  drawWindow();
 
   // Streaming
   const FIRST_MS = 1000, TOTAL_MS = 6000;
