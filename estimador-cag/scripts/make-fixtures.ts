@@ -14,7 +14,7 @@ export const ATTACHMENT_PHRASE = "Requisito del anexo: integracion con SAP Busin
 const FIXTURES = new URL("../tests/fixtures/", import.meta.url);
 
 /** Una página con una línea de texto en Helvetica. La tabla xref necesita el byte donde empieza cada objeto. */
-function pdf(text: string): Buffer {
+export function pdf(text: string): Buffer {
   const content = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -75,7 +75,7 @@ function zip(files: Record<string, string>): Buffer {
 }
 
 /** Las tres piezas mínimas que mammoth necesita para leer un párrafo. */
-function docx(text: string): Buffer {
+export function docx(text: string): Buffer {
   return zip({
     "[Content_Types].xml":
       '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +

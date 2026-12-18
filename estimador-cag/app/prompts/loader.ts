@@ -16,6 +16,8 @@ import type { EstimationRequest, EstimationResult } from "../schemas.ts";
 import { EMPTY_METADATA, type ProjectMetadata } from "../sessions.ts";
 
 export const DEFAULT_PROMPT_VERSION = "v3";
+/** Las sesiones necesitan el bloque <project_metadata>, que aparece en v4: no siguen a PROMPT_VERSION. */
+export const SESSION_PROMPT_VERSION = "v4";
 
 const PROMPTS_DIR = new URL(".", import.meta.url);
 

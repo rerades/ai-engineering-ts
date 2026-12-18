@@ -88,3 +88,21 @@ export class ScriptedProvider implements Provider {
     yield { kind: "done", completion: completion(text) };
   }
 }
+
+/** Responde lo que devuelva `respond` para cada llamada, y guarda el prompt y el formato de cada una. */
+export class RespondingProvider implements Provider {
+  readonly label = "fake:fake-model";
+  readonly calls: { prompt: ChatPrompt; format: z.ZodType }[] = [];
+  private readonly respond: (prompt: ChatPrompt, format: z.ZodType) => string;
+
+  constructor(respond: (prompt: ChatPrompt, format: z.ZodType) => string) {
+    this.respond = respond;
+  }
+
+  async *stream(prompt: ChatPrompt, format: z.ZodType): AsyncGenerator<StreamItem> {
+    this.calls.push({ prompt, format });
+    const text = this.respond(prompt, format);
+    yield { kind: "text", text };
+    yield { kind: "done", completion: completion(text) };
+  }
+}

@@ -154,7 +154,14 @@ test("/docs y /openapi.json describen las rutas", async () => {
   const app = makeApp();
   assert.equal((await app.request("/docs")).status, 200);
   const spec = await (await app.request("/openapi.json")).json();
-  assert.deepEqual(Object.keys(spec.paths).sort(), ["/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/prompt"]);
+  assert.deepEqual(Object.keys(spec.paths).sort(), [
+    "/api/v1/estimate",
+    "/api/v1/estimate/stream",
+    "/api/v1/prompt",
+    "/api/v1/sessions",
+    "/api/v1/sessions/{session_id}",
+    "/api/v1/sessions/{session_id}/estimate",
+  ]);
 });
 
 test("GET /client.js sirve el cliente sin tipos", async () => {
