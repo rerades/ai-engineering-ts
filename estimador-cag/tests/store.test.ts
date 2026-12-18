@@ -97,7 +97,11 @@ describe("RedisStore", { skip: redisUrl ? false : "sin REDIS_URL" }, () => {
     await assert.rejects(store.nearest("v3|web_saas", [1, 0, 0]), /bucket no hexadecimal/);
   });
 
-  test("si Redis no está al arrancar, connectRedisStore lanza", async () => {
-    await assert.rejects(connectRedisStore("redis://127.0.0.1:1"));
+  test("si Redis no está al arrancar, connectRedisStore lanza con el motivo y sin la URL", async () => {
+    await assert.rejects(connectRedisStore("redis://:secreto@127.0.0.1:1"), (error: Error) => {
+      assert.match(error.message, /^No se puede conectar a Redis \(REDIS_URL\): connect ECONNREFUSED/);
+      assert.ok(!error.message.includes("secreto"));
+      return true;
+    });
   });
 });

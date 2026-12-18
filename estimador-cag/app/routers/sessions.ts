@@ -6,7 +6,7 @@
 import { createRoute, z } from "@hono/zod-openapi";
 import { bodyLimit } from "hono/body-limit";
 
-import { appendAttachments, AttachmentExtractionError, extractText, UnsupportedAttachmentError } from "../attachments.ts";
+import { AttachmentExtractionError, extractText, UnsupportedAttachmentError } from "../attachments.ts";
 import type { Settings } from "../config.ts";
 import { InputGuardrailViolation } from "../guardrails/input.ts";
 import { log } from "../log.ts";
@@ -83,7 +83,8 @@ export function sessionsRouter({
     description:
       "Un turno de la conversación. El texto de los adjuntos se añade a la transcripción tras una línea " +
       "`--- attachment: <nombre> ---`. El modelo recibe project_metadata en el system y los últimos " +
-      "SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata. Sin caché.",
+      "SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata. Solo el primer turno, que aún no " +
+      "depende de la conversación, puede salir de la caché exacta o de la semántica (`cached`).",
     // ponytail: respuesta JSON de una vez; pasar a SSE como /estimate/stream cuando el cliente quiera ver los parciales.
     middleware: [
       bodyLimit({
@@ -139,7 +140,7 @@ export function sessionsRouter({
       log("info", "session_turn", { session_id: session.id, transcript_chars: transcript.length, attachments: extracted.map(({ filename }) => filename) });
 
       try {
-        return c.json(toResponse(await estimator.estimateTurn(session, { ...form, transcript: appendAttachments(transcript, extracted) })), 200);
+        return c.json(toResponse(await estimator.estimateTurn(session, { ...form, transcript, attachments: extracted })), 200);
       } catch (error) {
         if (error instanceof InputGuardrailViolation) return guardrailResponse(c, error);
         const { status, detail } = llmError(error);

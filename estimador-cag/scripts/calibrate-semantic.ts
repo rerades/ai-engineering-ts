@@ -37,10 +37,10 @@ const DESCRIPTIONS: [label: string, text: string][] = [
   ["U2", "Web SaaS de facturación para autónomos con informes trimestrales de IVA"],
 ];
 
-const { embeddings, llmTimeoutMs } = getSettings();
+const { embeddings } = getSettings();
 if (!embeddings) throw new Error("Falta OPENAI_API_KEY: los embeddings van por OPENAI_BASE_URL");
 // Sin las líneas `embedding` del log: aquí solo interesa la matriz.
-const embed = openAIEmbeddings({ apiKey: embeddings.apiKey, baseURL: embeddings.baseUrl, model: embeddings.model, timeoutMs: llmTimeoutMs });
+const embed = openAIEmbeddings({ apiKey: embeddings.apiKey, baseURL: embeddings.baseUrl, model: embeddings.model });
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = () => true;
 const vectors = await Promise.all(DESCRIPTIONS.map(([, text]) => embed(text)));

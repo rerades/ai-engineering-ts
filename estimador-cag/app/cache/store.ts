@@ -8,7 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import { createClient, SCHEMA_FIELD_TYPE, SCHEMA_VECTOR_FIELD_ALGORITHM } from "redis";
+import { createClient, ReconnectStrategyError, SCHEMA_FIELD_TYPE, SCHEMA_VECTOR_FIELD_ALGORITHM } from "redis";
 
 import { errorMessage, log } from "../log.ts";
 
@@ -104,7 +104,13 @@ export async function connectRedisStore(url: string, namespace = "estimador"): P
     if (down && connected) log("info", "redis_reconnected", {});
     down = false;
   });
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (error) {
+    // Sin la URL en el mensaje: puede llevar la contraseña. El error de verdad va dentro del de reconnectStrategy.
+    const cause = error instanceof ReconnectStrategyError ? error.socketError : error;
+    throw new Error(`No se puede conectar a Redis (REDIS_URL): ${errorMessage(cause)}. ¿Falta docker compose up -d?`, { cause });
+  }
   connected = true;
 
   // Un índice por dimensión del vector, creado la primera vez que se usa esa dimensión: un vector nunca

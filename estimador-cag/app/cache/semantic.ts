@@ -101,7 +101,9 @@ const OpenRouterUsage = z.object({ prompt_tokens: z.number(), cost: z.number().o
  * Embeddings con el SDK de OpenAI contra OPENAI_BASE_URL (OpenRouter). Deja un `embedding` en el log con
  * tokens, coste y latencia: cada búsqueda lo paga, acierte o no.
  */
-export function openAIEmbeddings({ apiKey, baseURL, model, timeoutMs }: { apiKey: string; baseURL: string; model: string; timeoutMs: number }): Embed {
+export function openAIEmbeddings({ apiKey, baseURL, model }: { apiKey: string; baseURL: string; model: string }): Embed {
+  // Un embedding tarda 50-300 ms; si tarda segundos, mejor un fallo de caché que una petición esperando.
+  const timeoutMs = 5000;
   const client = new OpenAI({ apiKey, baseURL, timeout: timeoutMs, maxRetries: 0 });
   return async (text) => {
     const started = performance.now();
