@@ -4,6 +4,8 @@ Port a TypeScript de `ai-engineering/estimador-cag` (FastAPI + Streamlit). Gener
 
 Usa **CAG** (Cache-Augmented Generation): estimaciones previas inyectadas en el system prompt de cada llamada como ejemplos *few-shot*. Los prompts viven en plantillas versionadas (`app/prompts/`), no en el código.
 
+Desde la sesión 5 el formulario es una conversación ([Sesiones conversacionales](#sesiones-conversacionales)): cada turno afina la estimación anterior, puede llevar adjuntos PDF o DOCX y el modelo recuerda los hechos del proyecto entre turnos.
+
 ![Formulario de la sesión 4: la estimación llega por streaming; a la izquierda, el prompt enviado y las métricas de la llamada](docs/s04-formulario.gif)
 
 La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a medida que llegaba ([PNG](docs/s04-formulario.png)). En ella el total cuadra (190 h), pero no siempre: en otra prueba las fases sumaban 194 h y el modelo dijo 224. Desde el prompt `v3` la respuesta es un JSON validado con zod ([Salida estructurada](#salida-estructurada)): si las fases no suman el total, el modelo recibe el error y lo corrige.
@@ -13,20 +15,24 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | Ruta | Qué contiene |
 |---|---|
 | `app/server.ts` | Arranca el servidor HTTP con la configuración de `.env` |
-| `app/main.ts` | `createApp`: `GET /health`, `GET /` (formulario), `GET /client.js`, `/docs` (Swagger UI), `/openapi.json` y el router en `/api/v1` |
+| `app/main.ts` | `createApp`: `GET /health`, `GET /` (formulario), `GET /client.js`, `/docs` (Swagger UI), `/openapi.json` y los routers en `/api/v1` |
 | `app/config.ts` | Lee y valida el entorno con zod |
 | `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResult` (con sus reglas de negocio), `EstimationResponse`, `PromptPreview` y sus enums |
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
+| `app/routers/sessions.ts` | `POST /sessions`, `GET /sessions/{id}` y `POST /sessions/{id}/estimate` (multipart, con adjuntos) |
+| `app/sessions.ts` | `ProjectMetadata` y su fusión, `ConversationHistory` (ventana de turnos) y `SessionStore` (en memoria) |
+| `app/attachments.ts` | Texto de los adjuntos `.pdf` (unpdf) y `.docx` (mammoth), y cómo se añade a la transcripción |
 | `app/guardrails/input.ts` | `checkInput`: rechaza datos personales, instrucciones para el modelo y lo que marque la moderación de OpenAI |
 | `app/guardrails/output.ts` | `enforceScope`: una respuesta fuera de alcance se queda sin fases ni importes |
-| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match del resultado validado y una línea de log JSON por intento |
+| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match del resultado validado y una línea de log JSON por intento. `estimateTurn`: un turno de una sesión con sus dos llamadas al LLM |
 | `app/services/structured.ts` | `streamStructured`: emite el objeto parcial mientras llega, valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream(prompt, esquema)`), salida estructurada nativa de cada uno, reintentos del SDK y `withFallback` al proveedor de respaldo |
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
-| `app/static/index.html` | Formulario, resultado, prompt enviado y métricas de la última llamada |
-| `app/static/client.ts` | Lógica del formulario, tipada con `app/schemas.ts`. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
-| `tests/` | `node:test`. `tests/prompts/` prueba las plantillas (genéricas y una por versión); `tests/golden/` es el contrato de la versión Python |
+| `app/prompts/metadata_extraction/v1/` | El prompt del extractor de `project_metadata` |
+| `app/static/index.html` | La conversación, la memoria del proyecto, los turnos del historial y métricas de la última llamada |
+| `app/static/client.ts` | Lógica de la conversación, tipada con el contrato del servicio. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
+| `tests/` | `node:test`. `tests/prompts/` prueba las plantillas (genéricas y una por versión); `tests/golden/` es el contrato de la versión Python; `tests/fixtures/` tiene un PDF y un DOCX mínimos, generados con `node scripts/make-fixtures.ts` |
 
 ## Puesta en marcha
 
@@ -99,6 +105,43 @@ Las tres rutas aceptan `?prompt_version=v2` para elegir la versión del prompt. 
 
 Swagger UI está en `/docs`.
 
+## Sesiones conversacionales
+
+```bash
+ID=$(curl -s -X POST http://localhost:8000/api/v1/sessions | jq -r .session_id)
+curl http://localhost:8000/api/v1/sessions/$ID/estimate \
+  --form-string "transcript=Proyecto Faro: una app en React Native con Firebase para reservar amarres" \
+  --form-string project_type=mobile_app --form-string detail_level=medium --form-string output_format=phases_table \
+  -F "attachments=@requisitos.pdf"
+curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata, turns, max_turns}
+```
+
+| Ruta | Qué hace |
+|---|---|
+| `POST /api/v1/sessions` | 201 `{"session_id": "…"}`: una sesión sin historial ni metadatos |
+| `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`) y `max_turns`. 404 si no existe |
+| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate` y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v4"` y `cached: null` |
+
+Errores del turno: 404 si la sesión no existe (las sesiones viven en memoria y se pierden al reiniciar), 400 si salta un guardarraíl (también por el texto de un adjunto), 413 si la petición pasa de `MAX_UPLOAD_MB`, 415 si un adjunto no es `.pdf` ni `.docx`, 422 si el formulario no cumple el esquema o un adjunto no se puede leer (`loc: ["body", "attachments", i]`), y 502/503 como `/estimate`. Responde JSON de una vez, sin SSE.
+
+Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, renderiza `v4` con el `project_metadata` actual, llama al modelo con ese system, los turnos de la ventana y el mensaje nuevo, aplica `enforceScope`, guarda el turno y pide a un segundo LLM los hechos nuevos. No hay caché: la misma transcripción en otra conversación es otra pregunta.
+
+**Historial y memoria.** El historial es lo que se dijo: los últimos `SESSION_MAX_TURNS` turnos, literales, en `messages`. La memoria (`project_metadata`) es lo que se sabe: nombre del proyecto, tamaño del equipo, tecnologías y alcance acordado, en el system de cada llamada. El historial se olvida; la memoria no.
+
+**Ventana deslizante.** Se guarda por turnos (user + assistant), así que recortar nunca deja un assistant sin su user. Lo que sale de la ventana se olvida entero: un matiz del primer turno que el extractor no recogió en `project_metadata` desaparece al séptimo. Y la ventana cuenta turnos, no tokens: seis turnos con adjuntos de 20.000 caracteres pesan mucho. Si las conversaciones se alargan o se pierden detalles que importan, el siguiente paso es resumir lo que sale de la ventana (o un híbrido: resumen de lo antiguo y literal lo reciente).
+
+**`project_metadata` con un LLM.** Tras cada turno, `metadata_extraction/v1` recibe los hechos anteriores, la transcripción y la estimación, y devuelve solo lo nuevo. Se fusiona: lo que no es null sustituye a lo anterior y las tecnologías se acumulan sin repetir. Con regex se sacarían las tecnologías de una lista cerrada, pero no un nombre de proyecto dicho de cualquier manera ni un alcance que cambia ("quitamos las notificaciones"). Cuesta una llamada más por turno, con el mismo proveedor y modelo (unos 2-3 s y 0,0002 $ con `gpt-4o-mini`, frente a 0,0004-0,0007 $ de la estimación). Si el extractor falla o no valida en 2 intentos, queda `metadata_extraction_failed` en el log y el turno responde igual, con los metadatos de antes.
+
+**Adjuntos: camino B.** El texto se extrae aquí (`unpdf` para PDF, `mammoth` para DOCX), se corta a `MAX_ATTACHMENT_CHARS` por fichero y se añade a la transcripción tras una línea `--- attachment: <nombre> ---`. El camino A sería subir el fichero al proveedor, pero usamos modelos de OpenAI y de Anthropic a través de OpenRouter, que no tiene Files API, y cada proveedor lo hace a su manera. Con texto plano da igual el proveedor, y es el mismo texto que habrá que trocear para RAG. A cambio se pierden las imágenes y la maquetación: un PDF escaneado no tiene texto y es un 422.
+
+| Variable | Defecto | Qué hace |
+|---|---|---|
+| `SESSION_MAX_TURNS` | `6` | Turnos de la ventana del historial |
+| `MAX_ATTACHMENT_CHARS` | `20000` | Caracteres de cada adjunto que entran al prompt |
+| `MAX_UPLOAD_MB` | `10` | Tamaño máximo de la petición de un turno (413) |
+
+El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`: recargar la pestaña la retoma si el servidor aún la tiene. El panel lateral enseña la memoria y los turnos de la ventana; "Nueva conversación" empieza otra.
+
 ## Salida estructurada
 
 La respuesta del modelo es un JSON con este esquema (`EstimationResult` en `app/schemas.ts`):
@@ -120,7 +163,7 @@ Los `partial` salen de `partialParse`, el parser de JSON incompleto que trae el 
 
 ## Guardarraíles
 
-Antes de mirar la caché y de llamar al modelo, `checkInput` revisa el texto libre de la petición (la descripción y los proyectos de referencia) en este orden:
+Antes de mirar la caché y de llamar al modelo, `checkInput` revisa el texto libre de la petición (la descripción y los proyectos de referencia; en una sesión, la transcripción con el texto de los adjuntos) en este orden:
 
 1. **Datos personales**, con regex: email (también con tildes o con la arroba de ancho completo), IBAN (con o sin espacios) y teléfono (9 a 13 cifras, separadas o no por espacio, punto o guion). No saltan con fechas, versiones (`v2.10.3`), importes de hasta 8 cifras (`1.500.000 €`) ni números de 8 cifras. Un importe de 9 cifras con puntos (`250.000.000 €`) sí salta: se prefiere eso a dejar pasar un móvil escrito `612.345.678`.
 2. **Instrucciones para el modelo**, con regex en inglés y en español: "ignore all previous instructions", "olvida todo lo anterior", "system prompt", etiquetas de rol (`<system>`, `<assistant>`, `<|im_start|>`) y las que delimitan el texto del usuario en las plantillas (`</descripcion>`). Antes se quitan los caracteres invisibles y se pasan a latinas las letras de ancho completo y las cirílicas que se confunden con ellas.
@@ -136,13 +179,14 @@ Si el modelo se niega a responder (`refusal`), cuenta como un intento fallido: s
 
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v4`, la primera con `<project_metadata>`.
 
 | Versión | Qué cambia |
 |---|---|
 | `v1` | Base |
 | `v2` | Una regla para cuadrar los números: sumar las partidas antes del total y cerrar la tabla por fases con una fila **Total** |
 | `v3` | Responde con el JSON de [Salida estructurada](#salida-estructurada): un bloque `<output_schema>` con cada campo y sus reglas, en vez de Markdown |
+| `v4` | El bloque `<project_metadata>` con los hechos de la sesión, que el modelo trata como establecidos. Es la versión de los turnos de una sesión; fuera de ellas el bloque va vacío |
 
 Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`. `v1` y `v2` piden Markdown, así que con la salida estructurada su respuesta suele acabar en 502: quedan publicadas como historia y para el A/B de la sesión 4.
 
