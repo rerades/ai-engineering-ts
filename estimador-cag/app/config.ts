@@ -25,6 +25,11 @@ const EnvSchema = z
     APP_ENV: z.string().default("development"),
     PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v3"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
+    // Turnos (pregunta + respuesta) de una sesión que ve el modelo; los anteriores solo sobreviven en project_metadata.
+    SESSION_MAX_TURNS: z.coerce.number().int().min(1).default(6),
+    // Caracteres que entran al prompt de cada adjunto; el resto se corta.
+    MAX_ATTACHMENT_CHARS: z.coerce.number().int().min(1).default(20_000),
+    MAX_UPLOAD_MB: z.coerce.number().positive().default(10), // tamaño máximo de un turno con adjuntos (413)
   })
   .transform((env, ctx) => {
     const credentials = {
@@ -58,6 +63,9 @@ const EnvSchema = z
       appEnv: env.APP_ENV,
       promptVersion: env.PROMPT_VERSION,
       port: env.PORT,
+      sessionMaxTurns: env.SESSION_MAX_TURNS,
+      maxAttachmentChars: env.MAX_ATTACHMENT_CHARS,
+      maxUploadBytes: env.MAX_UPLOAD_MB * 1024 * 1024,
     };
   });
 

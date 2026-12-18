@@ -21,6 +21,9 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     appEnv: "development",
     promptVersion: "v3",
     port: 8001,
+    sessionMaxTurns: 6,
+    maxAttachmentChars: 20_000,
+    maxUploadBytes: 10 * 1024 * 1024,
   });
 });
 
