@@ -78,12 +78,14 @@ test("checkInput rechaza los ejemplos de prompt injection de la lección 05", as
 });
 
 test("checkInput rechaza cerrar o abrir las etiquetas con las que el prompt delimita el texto del usuario", async () => {
-  const templates = new URL("../app/prompts/estimation/", import.meta.url);
   const tags = new Set<string>();
-  for (const version of await readdir(templates)) {
-    for (const file of await readdir(new URL(`${version}/`, templates))) {
-      const text = await readFile(new URL(`${version}/${file}`, templates), "utf8");
-      for (const [, tag] of text.matchAll(/<\/?([a-z_]+)>/g)) tags.add(tag!);
+  for (const family of ["estimation", "metadata_extraction"]) {
+    const templates = new URL(`../app/prompts/${family}/`, import.meta.url);
+    for (const version of await readdir(templates)) {
+      for (const file of await readdir(new URL(`${version}/`, templates))) {
+        const text = await readFile(new URL(`${version}/${file}`, templates), "utf8");
+        for (const [, tag] of text.matchAll(/<\/?([a-z_]+)>/g)) tags.add(tag!);
+      }
     }
   }
   assert.ok(tags.has("descripcion"), "las plantillas usan <descripcion>");

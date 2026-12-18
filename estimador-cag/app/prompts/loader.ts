@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import nunjucks from "nunjucks";
 
 import { log } from "../log.ts";
-import type { EstimationRequest } from "../schemas.ts";
+import type { EstimationRequest, EstimationResult } from "../schemas.ts";
+import { EMPTY_METADATA, type ProjectMetadata } from "../sessions.ts";
 
 export const DEFAULT_PROMPT_VERSION = "v3";
 
@@ -35,10 +36,21 @@ const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(fileURLToPath
   lstripBlocks: true,
 });
 
-export function renderEstimationPrompt(request: EstimationRequest, version = DEFAULT_PROMPT_VERSION): RenderedPrompt {
-  const render = (template: string) => env.render(`estimation/${version}/${template}`, request).trim();
-  const [system, user] = [render("system.j2"), render("user.j2")];
+/** `dir` es la carpeta del prompt con su versión ("estimation/v3"); `version` es lo que se registra. */
+function render(dir: string, version: string, context: object): RenderedPrompt {
+  const renderOne = (template: string) => env.render(`${dir}/${template}`, context).trim();
+  const [system, user] = [renderOne("system.j2"), renderOne("user.j2")];
   const hash = createHash("sha256").update(JSON.stringify([system, user])).digest("hex").slice(0, 16);
   log("info", "prompt_rendered", { prompt_version: version, prompt_hash: hash, system_chars: system.length, user_chars: user.length });
   return { version, system, user, hash };
+}
+
+/** `metadata` solo lo usan las versiones con bloque <project_metadata> (v4+); fuera de una sesión va vacío. */
+export function renderEstimationPrompt(request: EstimationRequest, version = DEFAULT_PROMPT_VERSION, metadata: ProjectMetadata = EMPTY_METADATA): RenderedPrompt {
+  return render(`estimation/${version}`, version, { ...request, metadata });
+}
+
+/** El prompt del extractor de project_metadata: los hechos que ya había y el último turno. */
+export function renderMetadataExtractionPrompt(context: { previous: ProjectMetadata; transcript: string; result: EstimationResult }): RenderedPrompt {
+  return render("metadata_extraction/v1", "metadata_extraction/v1", context);
 }
