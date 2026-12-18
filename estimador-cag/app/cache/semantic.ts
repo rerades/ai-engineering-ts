@@ -15,7 +15,7 @@ import OpenAI from "openai";
 import { z } from "zod";
 
 import { errorMessage, log } from "../log.ts";
-import type { Store } from "./store.ts";
+import type { Neighbor, Store } from "./store.ts";
 
 export type Embed = (text: string) => Promise<number[]>;
 
@@ -77,17 +77,17 @@ export function createSemanticCache({
         }
       };
 
-      let neighbor;
+      let neighbor: Neighbor | null;
       try {
         neighbor = await store.nearest(bucket, vector);
       } catch (error) {
         log("warning", "semantic_cache_lookup", { ...fields, outcome: "error", stage: "store", error: errorMessage(error) });
         return { hit: null, save };
       }
-      const similarity = neighbor ? Math.round(neighbor.similarity * 10_000) / 10_000 : null;
       const above = neighbor !== null && neighbor.similarity >= threshold;
       // log_only: el acierto que se habría servido; miss: bucket vacío o por debajo del umbral.
       const outcome = !above ? "miss" : logOnly ? "log_only" : "hit";
+      const similarity = neighbor ? Math.round(neighbor.similarity * 10_000) / 10_000 : null;
       log("info", "semantic_cache_lookup", { ...fields, outcome, similarity });
       return { hit: outcome === "hit" ? (neighbor?.value ?? null) : null, save };
     },
