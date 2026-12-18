@@ -11,17 +11,17 @@ import type { Estimation, Estimator } from "../services/llm-service.ts";
 import { ProvidersUnavailableError } from "../services/providers.ts";
 import { InputGuardrailViolation } from "../guardrails/input.ts";
 
-const ErrorDetail = z.object({ detail: z.string() }).openapi("ErrorDetail");
+export const ErrorDetail = z.object({ detail: z.string() }).openapi("ErrorDetail");
 
 const GuardrailError = z
   .object({ detail: z.object({ reason: z.enum(["pii", "prompt_injection", "moderation"]), message: z.string() }) })
   .openapi("GuardrailError");
 
-const ValidationError = z
+export const ValidationError = z
   .object({ detail: z.array(z.object({ type: z.string(), loc: z.array(z.union([z.string(), z.number()])), msg: z.string() })) })
   .openapi("ValidationError");
 
-const json = <T extends z.ZodType>(schema: T, description: string) => ({ content: { "application/json": { schema } }, description });
+export const json = <T extends z.ZodType>(schema: T, description: string) => ({ content: { "application/json": { schema } }, description });
 const PromptVersionQuery = z.object({
   prompt_version: z
     .enum(PROMPT_VERSIONS as [string, ...string[]])
@@ -33,7 +33,7 @@ const estimationInput = {
   query: PromptVersionQuery,
   body: { content: { "application/json": { schema: EstimationRequest } }, required: true },
 };
-const llmErrors = {
+export const llmErrors = {
   400: json(GuardrailError, "Un guardarraíl de entrada rechazó la petición: datos personales, instrucciones para el modelo o moderación"),
   422: json(ValidationError, "La petición no cumple el esquema"),
   502: json(ErrorDetail, "El LLM falló a mitad de la respuesta, o ninguna respuesta cumplió el esquema en STRUCTURED_MAX_ATTEMPTS intentos"),
@@ -74,9 +74,9 @@ const promptRoute = createRoute({
   responses: { 200: json(PromptPreview, "Prompt renderizado"), 422: llmErrors[422] },
 });
 
-function fastApiValidationHook(result: { success: true } | { success: false; error: ZodError; target: string }, c: Context) {
+export function fastApiValidationHook(result: { success: true } | { success: false; error: ZodError; target: string }, c: Context) {
   if (result.success) return;
-  const loc = result.target === "json" ? "body" : result.target;
+  const loc = result.target === "json" || result.target === "form" ? "body" : result.target;
   const detail = result.error.issues.map((issue) => ({
     type: issue.code,
     loc: [loc, ...issue.path.map((key) => (typeof key === "number" ? key : String(key)))],
@@ -85,28 +85,32 @@ function fastApiValidationHook(result: { success: true } | { success: false; err
   return c.json({ detail }, 422);
 }
 
-export function estimationsRouter({ estimator }: { estimator: Estimator }) {
-  // 503: ningún proveedor llegó a responder (el servicio no está). 502: respondió, pero falló a mitad o no validó.
-  const llmError = (error: unknown) =>
-    error instanceof ProvidersUnavailableError
-      ? ({ status: 503, detail: error.message } as const)
-      : ({ status: 502, detail: `Error llamando al LLM: ${errorMessage(error)}` } as const);
+// 503: ningún proveedor llegó a responder (el servicio no está). 502: respondió, pero falló a mitad o no validó.
+export const llmError = (error: unknown) =>
+  error instanceof ProvidersUnavailableError
+    ? ({ status: 503, detail: error.message } as const)
+    : ({ status: 502, detail: `Error llamando al LLM: ${errorMessage(error)}` } as const);
 
-  const toResponse = ({ result, promptVersion, cached }: Estimation): EstimationResponse => ({ result, prompt_version: promptVersion, cached });
+export const toResponse = ({ result, promptVersion, cached }: Estimation): EstimationResponse => ({ result, prompt_version: promptVersion, cached });
 
+export const guardrailResponse = (c: Context, error: InputGuardrailViolation) =>
+  c.json({ detail: { reason: error.reason, message: error.message } }, 400);
+
+/** Un router con los 422 de FastAPI: los del esquema y el del cuerpo que ni se puede leer. */
+export function fastApiRouter() {
   const router = new OpenAPIHono({ defaultHook: fastApiValidationHook });
-  // El validador de Hono lanza un 400 con el JSON malformado; FastAPI responde 422 json_invalid.
+  // El validador de Hono lanza un 400 con el JSON (o el multipart) malformado; FastAPI responde 422 json_invalid.
   router.onError((error, c) => {
     if (error instanceof HTTPException && error.status === 400) {
       return c.json({ detail: [{ type: "json_invalid", loc: ["body"], msg: error.message }] }, 422);
     }
     throw error;
   });
+  return router;
+}
 
-  const guardrailResponse = (c: Context, error: InputGuardrailViolation) =>
-    c.json({ detail: { reason: error.reason, message: error.message } }, 400);
-
-  return router
+export function estimationsRouter({ estimator }: { estimator: Estimator }) {
+  return fastApiRouter()
     .openapi(estimateRoute, async (c) => {
       const request = c.req.valid("json");
       try {

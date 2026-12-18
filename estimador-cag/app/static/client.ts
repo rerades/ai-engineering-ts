@@ -1,16 +1,19 @@
 /// <reference lib="dom" />
 /**
- * Formulario del estimador. El servidor lo sirve como /client.js quitándole los tipos
+ * Estimador conversacional. El servidor lo sirve como /client.js quitándole los tipos
  * (stripTypeScriptTypes), así que solo admite sintaxis borrable: nada de enum ni namespace.
- * Los tipos salen de app/schemas.ts, el mismo contrato que valida el servicio.
+ * Los tipos salen del mismo contrato que valida el servicio.
  */
 
-import type { CacheKind, DetailLevel, EstimationRequest, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType, PromptPreview } from "../schemas.ts";
+import type { SessionState } from "../routers/sessions.ts";
+import type { DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
 
-// 422: lista de campos; 400 (guardarraíl): {reason, message}; 502/503: texto.
+// 422: lista de campos; 400 (guardarraíl): {reason, message}; 404, 413, 415, 502 y 503: texto.
 type ErrorBody = { detail: string | { reason: string; message: string } | { loc: (string | number)[]; msg: string }[] };
 
 const API = "/api/v1";
+// Como st.session_state: la sesión sobrevive a recargar la pestaña, no a cerrarla.
+const SESSION_KEY = "estimador-session-id";
 
 // `satisfies` obliga a tener una etiqueta por cada valor del enum: si el servicio añade uno, tsc falla aquí.
 const PROJECT_TYPES = {
@@ -40,76 +43,46 @@ function el(tag: string, text?: string | number, ...children: Node[]): HTMLEleme
   node.append(...children);
   return node;
 }
+const withClass = (node: HTMLElement, className: string) => Object.assign(node, { className });
 
 const euros = (value: number) => `${value.toLocaleString("es-ES")} €`;
 const hours = (value: number) => `${value.toLocaleString("es-ES")} h`;
-const CACHED = { exact: "caché exacta", semantic: "caché semántica" } as const;
-
-/** Lo que llega en los partial: el resultado a medias, sin validar. Cada campo puede faltar. */
-type Draft = Partial<Omit<EstimationResult, "phases">> & { phases?: Partial<Phase>[] };
 
 const LOW_CONFIDENCE = 30; // como LOW_CONFIDENCE_THRESHOLD en app/schemas.ts
 
-const show = (value: number | undefined, format: (value: number) => string) => (value === undefined ? "…" : format(value));
-
-function phasesTable({ phases = [], total_hours, total_cost_eur }: Draft): HTMLElement {
+function phasesTable({ phases, total_hours, total_cost_eur }: EstimationResult): HTMLElement {
   const row = (cells: string[], cell = "td") => el("tr", undefined, ...cells.map((value) => el(cell, value)));
   return el(
     "table",
     undefined,
     el("thead", undefined, row(["Fase", "Horas", "Coste", "Qué incluye"], "th")),
-    el("tbody", undefined, ...phases.map(({ name = "", hours: h, cost_eur, summary = "" }) => row([name, show(h, hours), show(cost_eur, euros), summary]))),
-    el("tfoot", undefined, row(["Total", show(total_hours, hours), show(total_cost_eur, euros), ""], "th")),
+    el("tbody", undefined, ...phases.map(({ name, hours: h, cost_eur, summary }: Phase) => row([name, hours(h), euros(cost_eur), summary]))),
+    el("tfoot", undefined, row(["Total", hours(total_hours), euros(total_cost_eur), ""], "th")),
   );
 }
 
-function lineItems({ phases = [] }: Draft): HTMLElement {
-  return el("ol", undefined, ...phases.map(({ name = "", hours: h, cost_eur, summary = "" }) => el("li", undefined, el("strong", `${name}: ${show(h, hours)} (${show(cost_eur, euros)})`), el("p", summary))));
+function lineItems({ phases }: EstimationResult): HTMLElement {
+  return el("ol", undefined, ...phases.map(({ name, hours: h, cost_eur, summary }) => el("li", undefined, el("strong", `${name}: ${hours(h)} (${euros(cost_eur)})`), el("p", summary))));
 }
 
-/**
- * El resultado (o lo que haya llegado de él) según el formato pedido. Lo que falta no se pinta, así que con
- * los partial las fases aparecen de una en una. narrative pone el resumen en párrafos y deja las fases plegadas.
- */
-function renderResult(draft: Draft, format: OutputFormat, cached: CacheKind | null = null): Node[] {
-  const nodes: Node[] = [];
-  if (draft.confidence_pct !== undefined) {
-    const bar = Object.assign(document.createElement("progress"), { max: 100, value: draft.confidence_pct });
-    const confidence = el("p", `Confianza: ${draft.confidence_pct} % `, bar);
-    confidence.className = "caption";
-    if (cached) confidence.append(` · ${CACHED[cached]}`);
-    nodes.push(confidence);
-    if (draft.confidence_pct < LOW_CONFIDENCE) nodes.push(Object.assign(el("p", "Out of scope: el modelo no ve aquí un proyecto que pueda estimar."), { className: "warning" }));
-  }
-  if (draft.summary) nodes.push(...draft.summary.split(/\n+/).map((paragraph) => el("p", paragraph)));
-  if (draft.phases?.length) {
-    nodes.push(format === "phases_table" ? phasesTable(draft) : format === "line_items" ? lineItems(draft) : el("details", undefined, el("summary", "Fases"), phasesTable(draft)));
-  }
-  if (draft.total_hours !== undefined || draft.total_cost_eur !== undefined) {
-    nodes.push(el("p", undefined, el("strong", `Total: ${show(draft.total_hours, hours)} · ${show(draft.total_cost_eur, euros)}`)));
-  }
-  if (draft.duration_weeks !== undefined) nodes.push(el("p", `Duración: ${draft.duration_weeks} semanas`));
-  if (draft.team) nodes.push(el("p", `Equipo: ${draft.team}`));
+/** El resultado según el formato pedido. narrative pone el resumen en párrafos y deja las fases plegadas. */
+function renderResult(result: EstimationResult, format: OutputFormat): Node[] {
+  const bar = Object.assign(document.createElement("progress"), { max: 100, value: result.confidence_pct });
+  const nodes: Node[] = [withClass(el("p", `Confianza: ${result.confidence_pct} % `, bar), "caption")];
+  if (result.confidence_pct < LOW_CONFIDENCE) nodes.push(withClass(el("p", "Out of scope: el modelo no ve aquí un proyecto que pueda estimar."), "warning"));
+  nodes.push(...result.summary.split(/\n+/).map((paragraph) => el("p", paragraph)));
+  nodes.push(format === "phases_table" ? phasesTable(result) : format === "line_items" ? lineItems(result) : el("details", undefined, el("summary", "Fases"), phasesTable(result)));
+  nodes.push(el("p", undefined, el("strong", `Total: ${hours(result.total_hours)} · ${euros(result.total_cost_eur)}`)));
+  nodes.push(el("p", `Duración: ${result.duration_weeks} semanas`), el("p", `Equipo: ${result.team}`));
   return nodes;
 }
 
 const form = $<HTMLFormElement>("form");
+const thread = $("thread");
 
-function fillSelect(name: keyof EstimationRequest, labels: Record<string, string>): void {
+function fillSelect(name: string, labels: Record<string, string>): void {
   const select = form.elements.namedItem(name) as HTMLSelectElement;
   select.append(...Object.entries(labels).map(([value, label]) => new Option(label, value)));
-}
-
-function readRequest(): EstimationRequest {
-  const data = new FormData(form);
-  const field = (name: keyof EstimationRequest) => String(data.get(name));
-  // Los <select> solo ofrecen valores de los enums, y el servicio vuelve a validarlo todo.
-  return {
-    description: field("description"),
-    project_type: field("project_type") as ProjectType,
-    detail_level: field("detail_level") as DetailLevel,
-    output_format: field("output_format") as OutputFormat,
-  };
 }
 
 function errorMessage({ detail }: ErrorBody): string {
@@ -118,104 +91,96 @@ function errorMessage({ detail }: ErrorBody): string {
   return detail.map(({ loc, msg }) => `${loc.at(-1)}: ${msg}`).join("\n");
 }
 
-async function post(path: "/estimate/stream" | "/prompt", request: EstimationRequest): Promise<Response> {
-  const response = await fetch(`${API}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  if (!response.ok) throw new Error(errorMessage((await response.json()) as ErrorBody));
-  return response;
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API}${path}`, init);
+  if (!response.ok) throw Object.assign(new Error(errorMessage((await response.json()) as ErrorBody)), { status: response.status });
+  return (await response.json()) as T;
 }
 
-type SseEvent =
-  | { event: "partial"; data: Draft }
-  | { event: "retry"; data: { attempt: number; max_attempts: number; errors: string[] } }
-  | { event: "done"; data: EstimationResponse }
-  | { event: "error"; data: { status: 502 | 503; detail: string } };
+/** La memoria (project_metadata) y el historial (turnos en la ventana), que son cosas distintas. */
+function renderSession({ project_metadata: metadata, turns, max_turns }: SessionState): void {
+  const facts: [string, string | null][] = [
+    ["Proyecto", metadata.project_name],
+    ["Equipo", metadata.assumed_team_size === null ? null : `${metadata.assumed_team_size} personas`],
+    ["Tecnologías", metadata.mentioned_technologies.join(", ") || null],
+    ["Alcance", metadata.agreed_scope],
+  ];
+  $("memory").replaceChildren(...facts.map(([label, value]) => el("div", undefined, el("dt", label), el("dd", value ?? "—"))));
+  $("history").textContent = `${turns} / ${max_turns} turnos`;
+}
 
-// Cada evento SSE es un bloque "event: …\ndata: …" terminado en línea en blanco.
-async function* sseEvents(response: Response): AsyncGenerator<SseEvent> {
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return;
-    buffer += value;
-    let end;
-    while ((end = buffer.indexOf("\n\n")) !== -1) {
-      const block = buffer.slice(0, end);
-      buffer = buffer.slice(end + 2);
-      const event = /^event: (.*)$/m.exec(block)?.[1];
-      const data = /^data: (.*)$/m.exec(block)?.[1];
-      if (event && data) yield { event, data: JSON.parse(data) } as SseEvent;
+let sessionId = "";
+
+async function startSession(): Promise<void> {
+  ({ session_id: sessionId } = await api<{ session_id: string }>("/sessions", { method: "POST" }));
+  sessionStorage.setItem(SESSION_KEY, sessionId);
+  thread.replaceChildren();
+  renderSession(await api<SessionState>(`/sessions/${sessionId}`));
+}
+
+/** Retoma la sesión de esta pestaña si el servidor aún la tiene (no la tiene si se reinició); si no, una nueva. */
+async function resumeSession(): Promise<void> {
+  const saved = sessionStorage.getItem(SESSION_KEY);
+  if (saved) {
+    try {
+      const state = await api<SessionState>(`/sessions/${saved}`);
+      sessionId = saved;
+      renderSession(state);
+      if (state.turns > 0) thread.append(withClass(el("p", `Conversación retomada: el servidor recuerda ${state.turns} turnos, aunque aquí no se vean.`), "caption"));
+      return;
+    } catch {
+      // ya no existe: se empieza otra
     }
   }
-}
-
-async function showPrompt(request: EstimationRequest): Promise<void> {
-  const prompt = (await (await post("/prompt", request)).json()) as PromptPreview;
-  $("prompt-user").textContent = prompt.user;
-  $("prompt-system").textContent = prompt.system;
+  await startSession();
 }
 
 function renderMetrics(rows: [label: string, value: string][]): void {
-  $("metrics").replaceChildren(
-    ...rows.map(([label, value]) => {
-      const metric = document.createElement("div");
-      metric.className = "metric";
-      metric.append(Object.assign(document.createElement("span"), { textContent: label }));
-      metric.append(Object.assign(document.createElement("strong"), { textContent: value }));
-      return metric;
-    }),
-  );
+  $("metrics").replaceChildren(...rows.map(([label, value]) => withClass(el("div", undefined, el("span", label), el("strong", value)), "metric")));
 }
 
 // El evento submit solo llega si el navegador ya validó required, minlength y maxlength.
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $<HTMLButtonElement>("submit");
-  const result = $("result");
+  const body = new FormData(form);
+  const transcript = String(body.get("transcript"));
+  const format = String(body.get("output_format")) as OutputFormat;
+  const files = body.getAll("attachments").flatMap((file) => (file instanceof File && file.name ? [file.name] : []));
+
+  const answer = withClass(el("div", "Estimando…"), "assistant");
+  const user = withClass(el("div", undefined, el("p", transcript)), "user");
+  if (files.length) user.append(withClass(el("p", `📎 ${files.join(", ")}`), "caption"));
+  thread.append(user, answer);
+  answer.scrollIntoView({ behavior: "smooth" });
+
   const started = performance.now();
   submit.disabled = true;
-  result.className = "";
-  result.textContent = "Estimando…";
   try {
-    const request = readRequest();
-    showPrompt(request).catch(console.error); // no llama al modelo: responde al instante
-    const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
-    let firstPartial = "";
-    let attempts = 1;
-    let notice: Node[] = []; // el aviso del último reintento, encima de lo parcial del intento nuevo
-    for await (const { event, data } of sseEvents(await post("/estimate/stream", request))) {
-      if (event === "error") throw new Error(data.detail);
-      if (event === "partial") {
-        firstPartial ||= seconds();
-        result.replaceChildren(...notice, ...renderResult(data, request.output_format));
-      } else if (event === "retry") {
-        // lo parcial era del intento que no validó: se borra y se explica por qué se repite
-        attempts = data.attempt + 1;
-        notice = [Object.assign(el("p", `Reintento ${attempts}/${data.max_attempts}: ${data.errors.join("; ")}`), { className: "warning" })];
-        result.replaceChildren(...notice);
-      } else {
-        result.replaceChildren(...renderResult(data.result, request.output_format, data.cached));
-        renderMetrics([
-          ["Versión del prompt", data.prompt_version],
-          ["Caché", data.cached ? CACHED[data.cached] : "no"],
-          ["Primer parcial", firstPartial || "—"],
-          ["Tiempo total", seconds()],
-          ["Intentos", data.cached ? "—" : String(attempts)],
-        ]);
-      }
-    }
+    const response = await api<EstimationResponse>(`/sessions/${sessionId}/estimate`, { method: "POST", body });
+    answer.replaceChildren(...renderResult(response.result, format));
+    // Solo se vacían el texto y los adjuntos: los selects se quedan como estaban para el turno siguiente.
+    for (const name of ["transcript", "attachments"]) (form.elements.namedItem(name) as HTMLInputElement).value = "";
+    renderSession(await api<SessionState>(`/sessions/${sessionId}`));
+    renderMetrics([
+      ["Versión del prompt", response.prompt_version],
+      ["Tiempo total", `${((performance.now() - started) / 1000).toFixed(1)} s`],
+    ]);
   } catch (error) {
-    result.className = "error";
-    result.textContent = error instanceof Error ? error.message : String(error);
+    const lost = (error as { status?: number }).status === 404;
+    answer.className = "assistant error";
+    answer.textContent = lost ? "El servidor ya no tiene esta sesión (¿se reinició?). Empieza una nueva conversación." : String((error as Error).message);
   } finally {
     submit.disabled = false;
   }
 });
 
+$("new-session").addEventListener("click", () => {
+  startSession().catch((error) => alert(String(error)));
+  $("metrics").replaceChildren(withClass(el("p", "Aún no hay llamadas en esta conversación."), "caption"));
+});
+
 fillSelect("project_type", PROJECT_TYPES);
 fillSelect("detail_level", DETAIL_LEVELS);
 fillSelect("output_format", OUTPUT_FORMATS);
+resumeSession().catch((error) => alert(String(error)));

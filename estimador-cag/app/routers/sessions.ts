@@ -1,0 +1,149 @@
+/**
+ * Estimación conversacional: una sesión guarda el historial y project_metadata entre turnos. Cada turno es
+ * multipart/form-data porque puede llevar adjuntos; su texto se extrae aquí y se añade a la transcripción.
+ */
+
+import { createRoute, z } from "@hono/zod-openapi";
+import { bodyLimit } from "hono/body-limit";
+
+import { appendAttachments, AttachmentExtractionError, extractText, UnsupportedAttachmentError } from "../attachments.ts";
+import type { Settings } from "../config.ts";
+import { InputGuardrailViolation } from "../guardrails/input.ts";
+import { log } from "../log.ts";
+import { DetailLevel, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
+import type { Estimator } from "../services/llm-service.ts";
+import { ProjectMetadata, type SessionStore } from "../sessions.ts";
+import { ErrorDetail, fastApiRouter, guardrailResponse, json, llmError, llmErrors, toResponse, ValidationError } from "./estimations.ts";
+
+const MAX_ATTACHMENTS = 5; // ponytail: acota el prompt junto con MAX_ATTACHMENT_CHARS; subirlo si hace falta
+
+const SessionCreated = z.object({ session_id: z.string() }).openapi("SessionCreated");
+
+export const SessionState = z
+  .object({
+    session_id: z.string(),
+    project_metadata: ProjectMetadata,
+    turns: z.number().int().openapi({ description: "Turnos en la ventana del historial: los que verá el modelo en el siguiente" }),
+    max_turns: z.number().int().openapi({ description: "SESSION_MAX_TURNS: a partir de ahí se olvidan los más antiguos" }),
+  })
+  .openapi("SessionState");
+export type SessionState = z.infer<typeof SessionState>;
+
+// Con un solo fichero el validador da un File, con varios un array. Un <input type=file> sin nada elegido
+// manda una parte sin nombre de fichero, que llega como "": no es un adjunto.
+const Attachments = z
+  .preprocess(
+    (value) => [value ?? []].flat().filter((file) => file !== ""),
+    z.array(z.instanceof(File, { message: "Tiene que ser un fichero" })).max(MAX_ATTACHMENTS),
+  )
+  .openapi({ type: "array", items: { type: "string", format: "binary" }, description: `Hasta ${MAX_ATTACHMENTS} ficheros .pdf o .docx` });
+
+const SessionTurnForm = z
+  .object({
+    transcript: z.string().min(20).max(20_000).openapi({ description: "Lo que dice el cliente en este turno" }),
+    project_type: ProjectType,
+    detail_level: DetailLevel,
+    output_format: OutputFormat,
+    attachments: Attachments,
+  })
+  .openapi("SessionTurnForm");
+
+const SessionParams = z.object({ session_id: z.string().openapi({ param: { name: "session_id", in: "path" } }) });
+const notFound = json(ErrorDetail, "La sesión no existe (o se perdió al reiniciar el servidor)");
+
+const createSessionRoute = createRoute({
+  method: "post",
+  path: "/sessions",
+  tags: ["sessions"],
+  responses: { 201: json(SessionCreated, "Sesión nueva, sin historial ni metadatos") },
+});
+
+const getSessionRoute = createRoute({
+  method: "get",
+  path: "/sessions/{session_id}",
+  tags: ["sessions"],
+  description: "project_metadata (lo que se sabe del proyecto) y cuántos turnos hay en la ventana del historial.",
+  request: { params: SessionParams },
+  responses: { 200: json(SessionState, "Estado de la sesión"), 404: notFound },
+});
+
+export function sessionsRouter({
+  estimator,
+  store,
+  settings,
+}: {
+  estimator: Estimator;
+  store: SessionStore;
+  settings: Pick<Settings, "maxAttachmentChars" | "maxUploadBytes">;
+}) {
+  const estimateRoute = createRoute({
+    method: "post",
+    path: "/sessions/{session_id}/estimate",
+    tags: ["sessions"],
+    description:
+      "Un turno de la conversación. El texto de los adjuntos se añade a la transcripción tras una línea " +
+      "`--- attachment: <nombre> ---`. El modelo recibe project_metadata en el system y los últimos " +
+      "SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata. Sin caché.",
+    // ponytail: respuesta JSON de una vez; pasar a SSE como /estimate/stream cuando el cliente quiera ver los parciales.
+    middleware: [
+      bodyLimit({
+        maxSize: settings.maxUploadBytes,
+        onError: (c) => c.json({ detail: `La petición pasa de ${Math.round(settings.maxUploadBytes / 1024 / 1024)} MB (MAX_UPLOAD_MB)` }, 413),
+      }),
+    ] as const,
+    request: {
+      params: SessionParams,
+      body: { content: { "multipart/form-data": { schema: SessionTurnForm } }, required: true },
+    },
+    responses: {
+      200: json(EstimationResponse, "Estimación del turno"),
+      400: llmErrors[400],
+      404: notFound,
+      413: json(ErrorDetail, "La petición pasa de MAX_UPLOAD_MB"),
+      415: json(ErrorDetail, "Un adjunto no es .pdf ni .docx"),
+      422: json(ValidationError, "La petición no cumple el esquema, o un adjunto no se puede leer"),
+      502: llmErrors[502],
+      503: llmErrors[503],
+    },
+  });
+
+  return fastApiRouter()
+    .openapi(createSessionRoute, (c) => {
+      const session = store.create();
+      log("info", "session_created", { session_id: session.id });
+      return c.json({ session_id: session.id }, 201);
+    })
+    .openapi(getSessionRoute, (c) => {
+      const session = store.get(c.req.valid("param").session_id);
+      if (!session) return c.json({ detail: "La sesión no existe" }, 404);
+      const { id, metadata, history } = session;
+      return c.json({ session_id: id, project_metadata: metadata, turns: history.turns.length, max_turns: history.maxTurns }, 200);
+    })
+    .openapi(estimateRoute, async (c) => {
+      const session = store.get(c.req.valid("param").session_id);
+      if (!session) return c.json({ detail: "La sesión no existe" }, 404);
+      const { transcript, attachments, ...form } = c.req.valid("form");
+
+      const extracted: { filename: string; text: string }[] = [];
+      for (const [index, file] of attachments.entries()) {
+        try {
+          extracted.push({ filename: file.name, text: await extractText(file.name, new Uint8Array(await file.arrayBuffer()), settings.maxAttachmentChars) });
+        } catch (error) {
+          if (error instanceof UnsupportedAttachmentError) return c.json({ detail: error.message }, 415);
+          if (error instanceof AttachmentExtractionError) {
+            return c.json({ detail: [{ type: "attachment_unreadable", loc: ["body", "attachments", index], msg: error.message }] }, 422);
+          }
+          throw error;
+        }
+      }
+      log("info", "session_turn", { session_id: session.id, transcript_chars: transcript.length, attachments: extracted.map(({ filename }) => filename) });
+
+      try {
+        return c.json(toResponse(await estimator.estimateTurn(session, { ...form, transcript: appendAttachments(transcript, extracted) })), 200);
+      } catch (error) {
+        if (error instanceof InputGuardrailViolation) return guardrailResponse(c, error);
+        const { status, detail } = llmError(error);
+        return c.json({ detail }, status);
+      }
+    });
+}

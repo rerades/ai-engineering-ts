@@ -1,0 +1,29 @@
+<metadatos_anteriores>
+{% if previous.project_name %}
+- project_name: {{ previous.project_name }}
+{% endif %}
+{% if previous.assumed_team_size %}
+- assumed_team_size: {{ previous.assumed_team_size }}
+{% endif %}
+{% if previous.mentioned_technologies | length %}
+- mentioned_technologies: {{ previous.mentioned_technologies | join(", ") }}
+{% endif %}
+{% if previous.agreed_scope %}
+- agreed_scope: {{ previous.agreed_scope }}
+{% endif %}
+</metadatos_anteriores>
+
+<texto_del_cliente>
+{{ transcript }}
+</texto_del_cliente>
+
+<estimacion_respondida>
+{{ result.summary }}
+Equipo: {{ result.team }}
+Fases:
+{% for phase in result.phases %}
+- {{ phase.name }}: {{ phase.summary }}
+{% endfor %}
+</estimacion_respondida>
+
+Devuelve los hechos de este turno.

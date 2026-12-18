@@ -19,6 +19,7 @@ const PUBLISHED: Record<string, string> = {
   v1: "ae34fb99072874d3efa4c1842b8dbe8cc06390773d91002ec174bcf9f628b152",
   v2: "4f45d8303bb6a51f4d92fda617217bbce7d5026d76ef41fb61bb6a7dbb0dd145",
   v3: "9e8a608822571653b88c7e6a9baa718f8b8e6950f3412fa9e197fd2430bc7e43",
+  v4: "af414359c99a98830468cbf876d9a12001713f525165f6dd0678335ca4496b73",
 };
 
 const BASE: EstimationRequest = {

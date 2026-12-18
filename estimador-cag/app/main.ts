@@ -6,6 +6,8 @@ import { swaggerUI } from "@hono/swagger-ui";
 
 import type { Settings } from "./config.ts";
 import { estimationsRouter } from "./routers/estimations.ts";
+import { sessionsRouter } from "./routers/sessions.ts";
+import { SessionStore } from "./sessions.ts";
 import type { Estimator } from "./services/llm-service.ts";
 
 const API_PREFIX = "/api/v1";
@@ -15,6 +17,7 @@ const CLIENT_TS = new URL("static/client.ts", import.meta.url);
 export function createApp({ settings, estimator }: { settings: Settings; estimator: Estimator }) {
   const app = new OpenAPIHono();
   app.route(API_PREFIX, estimationsRouter({ estimator }));
+  app.route(API_PREFIX, sessionsRouter({ estimator, store: new SessionStore(settings.sessionMaxTurns), settings }));
   app.get("/health", (c) => c.json({ status: "ok", environment: settings.appEnv, provider: settings.primary.provider }));
   app.get("/", async (c) => c.html(await readFile(INDEX_HTML, "utf8")));
   // El navegador no ejecuta TypeScript: se le quitan los tipos, sin paso de build. Se relee en cada petición, como index.html.

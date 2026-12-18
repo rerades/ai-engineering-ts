@@ -154,7 +154,14 @@ test("/docs y /openapi.json describen las rutas", async () => {
   const app = makeApp();
   assert.equal((await app.request("/docs")).status, 200);
   const spec = await (await app.request("/openapi.json")).json();
-  assert.deepEqual(Object.keys(spec.paths).sort(), ["/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/prompt"]);
+  assert.deepEqual(Object.keys(spec.paths).sort(), [
+    "/api/v1/estimate",
+    "/api/v1/estimate/stream",
+    "/api/v1/prompt",
+    "/api/v1/sessions",
+    "/api/v1/sessions/{session_id}",
+    "/api/v1/sessions/{session_id}/estimate",
+  ]);
 });
 
 test("GET /client.js sirve el cliente sin tipos", async () => {
@@ -162,7 +169,7 @@ test("GET /client.js sirve el cliente sin tipos", async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/javascript/);
   const code = await response.text();
-  assert.ok(code.includes("readRequest()"), "es el cliente");
+  assert.ok(code.includes("startSession()"), "es el cliente");
   assert.ok(!/import type|satisfies Record/.test(code), "no quedan tipos");
 });
 

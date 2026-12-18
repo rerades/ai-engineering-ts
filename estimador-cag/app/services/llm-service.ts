@@ -2,10 +2,22 @@ import type { Settings } from "../config.ts";
 import { checkInput, type Moderate } from "../guardrails/input.ts";
 import { enforceScope } from "../guardrails/output.ts";
 import { errorMessage, log } from "../log.ts";
-import { PROMPT_VERSIONS, type RenderedPrompt, renderEstimationPrompt } from "../prompts/loader.ts";
+import type { z } from "zod";
+
+import {
+  PROMPT_VERSIONS,
+  type RenderedPrompt,
+  renderEstimationPrompt,
+  renderMetadataExtractionPrompt,
+  SESSION_PROMPT_VERSION,
+} from "../prompts/loader.ts";
 import { type CacheKind, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
-import type { Completion, Provider } from "./providers.ts";
-import { StructuredOutputError, streamStructured } from "./structured.ts";
+import { isEmpty, mergeMetadata, ProjectMetadata, type Session } from "../sessions.ts";
+import type { ChatPrompt, Completion, Provider } from "./providers.ts";
+import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
+
+// El extractor de project_metadata es un extra: si no valida pronto, se queda lo que había.
+const METADATA_MAX_ATTEMPTS = 2;
 
 /** El resultado validado, la versión del prompt que lo generó y de qué caché salió (null = del LLM). */
 export type Estimation = { readonly result: EstimationResult; readonly promptVersion: string; readonly cached: CacheKind | null };
@@ -14,6 +26,9 @@ export type EstimationStreamItem =
   | { readonly kind: "partial"; readonly value: unknown }
   | { readonly kind: "retry"; readonly attempt: number; readonly maxAttempts: number; readonly errors: string[] }
   | { readonly kind: "done"; readonly estimation: Estimation };
+
+/** Un turno de una sesión: el formulario con la transcripción (y el texto de los adjuntos ya añadido) como descripción. */
+export type SessionTurn = Omit<EstimationRequest, "description" | "reference_projects"> & { readonly transcript: string };
 
 /** `version` elige la carpeta de app/prompts/estimation/; sin ella se usa PROMPT_VERSION. */
 export type Estimator = {
@@ -31,7 +46,18 @@ export type Estimator = {
    * elemento, la Estimation. En un hit de caché no se llama al LLM y solo sale la Estimation.
    */
   streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
+  /**
+   * Un turno de una sesión, con el prompt SESSION_PROMPT_VERSION: guardarraíles de entrada, estimación con el
+   * historial y los metadatos, y después un segundo LLM que actualiza project_metadata. Añade el turno al
+   * historial y cambia los metadatos de la sesión. Sin caché: la respuesta depende de la conversación.
+   */
+  estimateTurn(session: Session, turn: SessionTurn): Promise<Estimation>;
 };
+
+async function finalValue<T>(events: AsyncGenerator<StructuredEvent<T>>): Promise<T> {
+  for await (const event of events) if (event.kind === "result") return event.value;
+  throw new Error("streamStructured terminó sin resultado");
+}
 
 /**
  * enforceScope solo ve el resultado final; los parciales salen antes. Como confidence_pct va antes que las
@@ -69,6 +95,40 @@ export function createEstimator({
 
   const elapsedMs = (started: number) => Math.round(performance.now() - started);
 
+  /** streamStructured con un llm_call en el log por intento, válido o no (todos se pagan); `context` va en cada línea. */
+  async function* structuredCall<T>(
+    chat: ChatPrompt,
+    schema: z.ZodType<T>,
+    maxAttempts: number,
+    context: Record<string, unknown>,
+  ): AsyncGenerator<StructuredEvent<T>> {
+    const started = performance.now();
+    const logAttempt = (attempt: number, valid: boolean, completion: Completion) =>
+      log("info", "llm_call", {
+        ...context,
+        attempt,
+        valid,
+        provider: completion.provider,
+        model: completion.model,
+        input_tokens: completion.inputTokens,
+        output_tokens: completion.outputTokens,
+        cost_usd: completion.costUsd,
+        latency_ms: elapsedMs(started),
+        cache_hit: false,
+      });
+    try {
+      for await (const event of streamStructured(provider, chat, schema, maxAttempts)) {
+        if (event.kind === "retry") logAttempt(event.attempt, false, event.completion);
+        else if (event.kind === "result") logAttempt(event.attempts, true, event.completion);
+        yield event;
+      }
+    } catch (error) {
+      if (error instanceof StructuredOutputError) logAttempt(maxAttempts, false, error.completion);
+      log("error", "llm_call_failed", { ...context, provider: provider.label, latency_ms: elapsedMs(started), error: errorMessage(error) });
+      throw error;
+    }
+  }
+
   async function* streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem> {
     const started = performance.now();
     const prompt = renderPrompt(request, version);
@@ -83,40 +143,33 @@ export function createEstimator({
       return;
     }
 
-    // Un llm_call por intento, válido o no: todos se pagan.
-    const logAttempt = (attempt: number, valid: boolean, completion: Completion) =>
-      log("info", "llm_call", {
-        ...context,
-        attempt,
-        valid,
-        provider: completion.provider,
-        model: completion.model,
-        input_tokens: completion.inputTokens,
-        output_tokens: completion.outputTokens,
-        cost_usd: completion.costUsd,
-        latency_ms: elapsedMs(started),
-        cache_hit: false,
-      });
-
     const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
-    try {
-      for await (const event of streamStructured(provider, chat, EstimationResult, settings.structuredMaxAttempts)) {
-        if (event.kind === "partial") {
-          yield { kind: "partial", value: hideOutOfScopeBudget(event.value) };
-        } else if (event.kind === "retry") {
-          logAttempt(event.attempt, false, event.completion);
-          yield { kind: "retry", attempt: event.attempt, maxAttempts: event.maxAttempts, errors: event.errors };
-        } else {
-          logAttempt(event.attempts, true, event.completion);
-          const result = enforceScope(event.value);
-          cache.set(key, result);
-          yield { kind: "done", estimation: { result, promptVersion: prompt.version, cached: null } };
-        }
+    for await (const event of structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)) {
+      if (event.kind === "partial") {
+        yield { kind: "partial", value: hideOutOfScopeBudget(event.value) };
+      } else if (event.kind === "retry") {
+        yield { kind: "retry", attempt: event.attempt, maxAttempts: event.maxAttempts, errors: event.errors };
+      } else {
+        const result = enforceScope(event.value);
+        cache.set(key, result);
+        yield { kind: "done", estimation: { result, promptVersion: prompt.version, cached: null } };
       }
+    }
+  }
+
+  /** Lo que el último turno añade a project_metadata. Si el extractor falla, el turno sigue con los metadatos de antes. */
+  async function updateMetadata(session: Session, transcript: string, result: EstimationResult): Promise<ProjectMetadata> {
+    const previous = session.metadata;
+    const prompt = renderMetadataExtractionPrompt({ previous, transcript, result });
+    const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
+    const context = { session_id: session.id, prompt_version: prompt.version, prompt_hash: prompt.hash };
+    try {
+      const merged = mergeMetadata(previous, await finalValue(structuredCall(chat, ProjectMetadata, METADATA_MAX_ATTEMPTS, context)));
+      log("info", "metadata_updated", { session_id: session.id, ...merged });
+      return merged;
     } catch (error) {
-      if (error instanceof StructuredOutputError) logAttempt(settings.structuredMaxAttempts, false, error.completion);
-      log("error", "llm_call_failed", { ...context, provider: provider.label, latency_ms: elapsedMs(started), error: errorMessage(error) });
-      throw error;
+      log("warning", "metadata_extraction_failed", { session_id: session.id, error: errorMessage(error) });
+      return previous;
     }
   }
 
@@ -132,6 +185,25 @@ export function createEstimator({
       ),
 
     streamEstimation,
+
+    // ponytail: dos turnos a la vez en la misma sesión leen el mismo historial y se pisan al guardar; el cliente
+    // no deja enviar otro hasta que llega la respuesta. Serializar por sesión si hay otros clientes.
+    async estimateTurn(session, { transcript, ...form }) {
+      await checkInput(transcript, moderate, settings.guardrailsLogOnly); // los adjuntos también acaban en el prompt
+      const prompt = renderEstimationPrompt({ ...form, description: transcript }, SESSION_PROMPT_VERSION, session.metadata);
+      const context = {
+        session_id: session.id,
+        prompt_version: prompt.version,
+        prompt_hash: prompt.hash,
+        history_turns: session.history.turns.length,
+        metadata_empty: isEmpty(session.metadata),
+      };
+      const chat = session.history.toChatPrompt(prompt.system, prompt.user);
+      const result = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)));
+      session.history.append({ user: prompt.user, assistant: JSON.stringify(result) });
+      session.metadata = await updateMetadata(session, transcript, result);
+      return { result, promptVersion: prompt.version, cached: null };
+    },
 
     async generateEstimation(request, version) {
       for await (const item of streamEstimation(request, version)) if (item.kind === "done") return item.estimation;
