@@ -119,18 +119,18 @@ curl http://localhost:8000/api/v1/sessions/$ID/estimate \
   --form-string "transcript=Proyecto Faro: una app en React Native con Firebase para reservar amarres" \
   --form-string project_type=mobile_app --form-string detail_level=medium --form-string output_format=phases_table \
   -F "attachments=@requisitos.pdf"
-curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata, turns, max_turns, summary, anchors}
+curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata, turns, max_turns, summary, anchors, last_resolved_tier, last_tier_rule}
 ```
 
 | Ruta | Qué hace |
 |---|---|
 | `POST /api/v1/sessions` | 201 `{"session_id": "…"}`: una sesión sin historial ni metadatos |
-| `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`), `max_turns`, el resumen (`summary`, null hasta que sale el primer turno normal) y los turnos anclados que ya salieron (`anchors: [{"rules": ["nda", "budget_locked"]}]`). 404 si no existe |
-| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate` y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v5"`. `cached` solo puede no ser `null` en el primer turno |
+| `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`), `max_turns`, el resumen (`summary`, null hasta que sale el primer turno normal) los turnos anclados que ya salieron (`anchors: [{"rules": ["nda", "budget_locked"]}]`) y el tier del último turno con su regla (`last_resolved_tier`, `last_tier_rule`, null hasta el primero). 404 si no existe |
+| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate`, un `tier` opcional (`executive`, `pm`, `developer` o `default`) y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v6"`. `cached` solo puede no ser `null` en el primer turno |
 
 Errores del turno: 404 si la sesión no existe (las sesiones viven en memoria y se pierden al reiniciar), 400 si salta un guardarraíl (también por el texto de un adjunto), 413 si la petición pasa de `MAX_UPLOAD_MB`, 415 si un adjunto no es `.pdf` ni `.docx`, 422 si el formulario no cumple el esquema o un adjunto no se puede leer (`loc: ["body", "attachments", i]`), y 502/503 como `/estimate`. Responde JSON de una vez, sin SSE.
 
-Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, renderiza `v5` con el `project_metadata` y el resumen actuales, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
+Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, resuelve el tier, renderiza `v6` con el `project_metadata`, el resumen y el tier, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
 
 **Tres memorias y un historial.** Lo que recuerda una sesión está en cuatro sitios, y cada uno va a una parte del prompt:
 
@@ -170,6 +170,18 @@ El orden entre el resumen y los anclados se pierde: los dos son anteriores a la 
 - Python manda el resumen como mensaje `user` sintético. Aquí va en el system (`v5`).
 - Python le pasa al resumidor los mensajes enteros, con el JSON de la estimación. Aquí recibe la transcripción y lo esencial de la estimación.
 
+**Audiencia (tier).** Cada turno se escribe para un tier: `executive` (dirección: riesgos primero, sin jerga, fases con nombres sencillos), `pm` (jefe de proyecto: hitos, quién participa, dependencias, confianza conservadora), `developer` (equipo técnico: stack, integraciones y el supuesto técnico más arriesgado de cada fase) o `default` (público mixto, sin ajustes). Va en el system de `v6`, en `<audience>`; el número de fases lo sigue marcando el nivel de detalle. Si el turno trae `tier`, gana (`explicit_override`). Si no, `resolveTier` mira la transcripción del turno (con los adjuntos) y el `project_metadata` de antes del turno, y gana la primera regla que se cumple:
+
+| Regla | Tier | Cuándo |
+|---|---|---|
+| `nda_detected` | `executive` | NDA, non-disclosure, confidential, confidencial(idad), under/bajo embargo o legal hold en la transcripción o en el alcance acordado |
+| `regulatory_context` | `executive` | HIPAA, GDPR, RGPD, LOPDGDD, SOX, PCI-DSS, FDA, ISO 27001 o CCPA en la transcripción, el alcance o las tecnologías |
+| `technical_audience` | `developer` | Dos palabras técnicas distintas como mínimo (docker, kubernetes, k8s, microservicios, terraform, helm, grpc, graphql, kafka…) |
+| `low_budget_pm` | `pm` | `assumed_team_size` de 1 o 2 |
+| `default` | `default` | Ninguna de las anteriores |
+
+El tier y la regla quedan en cada línea `llm_call` del turno y en `GET /sessions/{id}`; el panel los enseña ("Equipo técnico · technical_audience"). Diferencias con la versión Python: los patrones añaden sus equivalentes en español, el tier se guarda en la sesión solo si el turno termina bien (Python lo guarda antes de llamar al modelo) y el prompt no limita el número de fases por tier (Python pide 3-4 a `executive`, como mucho 4 a `pm` y 6-8 a `developer`), porque aquí eso ya lo fija el nivel de detalle. Como en Python, las reglas no entienden negaciones: "no hay NDA" también da `executive`.
+
 **`project_metadata` con un LLM.** Tras cada turno, `metadata_extraction/v1` recibe los hechos anteriores, la transcripción y la estimación, y devuelve solo lo nuevo. Se fusiona: lo que no es null sustituye a lo anterior y las tecnologías se acumulan sin repetir. Con regex se sacarían las tecnologías de una lista cerrada, pero no un nombre de proyecto dicho de cualquier manera ni un alcance que cambia ("quitamos las notificaciones"). Cuesta una llamada más por turno, con el mismo proveedor y modelo (unos 2-3 s y 0,0002 $ con `gpt-4o-mini`, frente a 0,0004-0,0007 $ de la estimación). Si el extractor falla o no valida en 2 intentos, queda `metadata_extraction_failed` en el log y el turno responde igual, con los metadatos de antes.
 
 **Adjuntos: camino B.** El texto se extrae aquí (`unpdf` para PDF, `mammoth` para DOCX), se corta a `MAX_ATTACHMENT_CHARS` por fichero y se añade a la transcripción tras una línea `--- attachment: <nombre> ---`. El camino A sería subir el fichero al proveedor, pero usamos modelos de OpenAI y de Anthropic a través de OpenRouter, que no tiene Files API, y cada proveedor lo hace a su manera. Con texto plano da igual el proveedor, y es el mismo texto que habrá que trocear para RAG. A cambio se pierden las imágenes y la maquetación: un PDF escaneado no tiene texto y es un 422.
@@ -180,7 +192,7 @@ El orden entre el resumen y los anclados se pierde: los dos son anteriores a la 
 | `MAX_ATTACHMENT_CHARS` | `20000` | Caracteres de cada adjunto que entran al prompt |
 | `MAX_UPLOAD_MB` | `10` | Tamaño máximo de la petición de un turno (413) |
 
-El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`: recargar la pestaña la retoma si el servidor aún la tiene. El panel lateral enseña la memoria, los turnos de la ventana, los turnos anclados (con el motivo) y el resumen; "Nueva conversación" empieza otra.
+El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`: recargar la pestaña la retoma si el servidor aún la tiene. El panel lateral enseña la memoria, los turnos de la ventana, los turnos anclados (con el motivo), el resumen y la audiencia del último turno con su regla; el select "Audiencia" elige el tier o lo deja en Automático; "Nueva conversación" empieza otra.
 
 ## Salida estructurada
 
@@ -219,7 +231,7 @@ Si el modelo se niega a responder (`refusal`), cuenta como un intento fallido: s
 
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v5`, la primera con `<project_metadata>` y `<resumen_conversacion>`.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v6`, la primera con `<project_metadata>`, `<resumen_conversacion>` y `<audience>`.
 
 | Versión | Qué cambia |
 |---|---|
@@ -227,7 +239,8 @@ Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por
 | `v2` | Una regla para cuadrar los números: sumar las partidas antes del total y cerrar la tabla por fases con una fila **Total** |
 | `v3` | Responde con el JSON de [Salida estructurada](#salida-estructurada): un bloque `<output_schema>` con cada campo y sus reglas, en vez de Markdown |
 | `v4` | El bloque `<project_metadata>` con los hechos de la sesión, que el modelo trata como establecidos. Fuera de una sesión el bloque va vacío |
-| `v5` | El bloque `<resumen_conversacion>` con el resumen de los turnos que salieron de la ventana, y que los turnos anclados se respetan. Es la versión de los turnos de una sesión; fuera de ellas el bloque va vacío |
+| `v5` | El bloque `<resumen_conversacion>` con el resumen de los turnos que salieron de la ventana, y que los turnos anclados se respetan. Fuera de una sesión el bloque va vacío |
+| `v6` | El bloque `<audience>`, con una rama por tier: a quién va la estimación y cómo enfocarla. Es la versión de los turnos de una sesión; fuera de ellas el tier es `default` |
 
 Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`. `v1` y `v2` piden Markdown, así que con la salida estructurada su respuesta suele acabar en 502: quedan publicadas como historia y para el A/B de la sesión 4.
 
@@ -284,8 +297,8 @@ Al publicar otra versión del prompt o cambiar de modelo, los buckets viejos se 
 
 **Sesiones: solo el primer turno.** Sin historial ni `project_metadata`, el modelo recibiría lo mismo que con `/estimate`: un system y un solo mensaje. La respuesta depende solo del formulario, así que el primer turno puede salir de las dos cachés.
 
-- Se embebe la transcripción; los adjuntos van al bucket por hash, como los proyectos de referencia.
-- El bucket lleva `v5`, así que nunca se mezcla con `/estimate` (`v3`).
+- Se embebe la transcripción; los adjuntos y el tier van al bucket por hash, como los proyectos de referencia.
+- El bucket lleva `v6`, así que nunca se mezcla con `/estimate` (`v3`).
 - En el primer turno la ventana está vacía, y como nunca se vacía una vez llena, tampoco hay turnos anclados ni resumen.
 - Lo que sale de la caché entra al historial (y se mira si ancla) y pasa por el extractor de `project_metadata` como cualquier respuesta: esa llamada sí se hace.
 - Desde el segundo turno la respuesta depende de la conversación: sin caché.
