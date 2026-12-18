@@ -162,6 +162,7 @@ Se separa de Python a propósito:
 | `CACHE_TTL` / `SEMANTIC_CACHE_TTL` | `86400` | |
 | `EMBEDDING_MODEL` | `openai/text-embedding-3-small` | Vía `OPENAI_BASE_URL` y `OPENAI_API_KEY` (OpenRouter). Sin clave no hay caché semántica |
 | `SEMANTIC_CACHE_THRESHOLD` / `SEMANTIC_CACHE_LOG_ONLY` | `0.85` / `false` | |
+| `GUARDRAILS_LOG_ONLY` | `false` | Los guardarraíles de entrada registran y no bloquean (lección 05: "logging primero, bloqueo después"). Añadido tras `/pstack:interrogate` |
 | `OPENAI_MODERATION_API_KEY` | vacío | Clave directa de OpenAI. Vacío = sin moderación |
 
 Dependencia nueva: solo `redis` (node-redis, cliente oficial). Hay que revisarla antes de instalarla (`supermatt:dependency-vetting`) y fijar la versión exacta.

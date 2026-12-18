@@ -15,6 +15,7 @@ import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import { EstimationResult } from "../app/schemas.ts";
 import { type Completion, createProvider, ProvidersUnavailableError, type StreamItem } from "../app/services/providers.ts";
 import { estimationRequest } from "./fake-provider.ts";
+import { StructuredOutputError, streamStructured } from "../app/services/structured.ts";
 
 const sse = (events: [event: string | null, data: unknown][]) =>
   events.map(([event, data]) => `${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`).join("");
@@ -50,7 +51,20 @@ const ANTHROPIC_STREAM = sse([
   ["message_stop", { type: "message_stop" }],
 ]);
 
-type Mode = "ok" | "500" | "hang";
+/** Claude se niega: sin texto y con stop_reason "refusal". */
+const ANTHROPIC_REFUSAL = sse([
+  [
+    "message_start",
+    {
+      type: "message_start",
+      message: { id: "2", type: "message", role: "assistant", model: "fake-anthropic", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } },
+    },
+  ],
+  ["message_delta", { type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null }, usage: { output_tokens: 1 } }],
+  ["message_stop", { type: "message_stop" }],
+]);
+
+type Mode = "ok" | "500" | "hang" | "refusal";
 const modes = new Map<string, Mode>(); // prefijo → qué simula; sin entrada, "ok"
 const requests = new Map<string, number>();
 type Body = { system?: unknown; messages: unknown; stream?: unknown; response_format?: unknown; output_config?: unknown };
@@ -70,7 +84,8 @@ const server = createServer(async (req, res) => {
     res.writeHead(500, { "Content-Type": "application/json", "retry-after-ms": "1" }).end(JSON.stringify({ error: { message: "caído" } }));
     return;
   }
-  res.writeHead(200, { "Content-Type": "text/event-stream" }).end(url.endsWith("/chat/completions") ? OPENAI_STREAM : ANTHROPIC_STREAM);
+  const body = mode === "refusal" ? ANTHROPIC_REFUSAL : url.endsWith("/chat/completions") ? OPENAI_STREAM : ANTHROPIC_STREAM;
+  res.writeHead(200, { "Content-Type": "text/event-stream" }).end(body);
 });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 after(() => {
@@ -174,4 +189,27 @@ test("los reintentos de validación llegan como conversación: user, assistant, 
   const settings = parseSettings({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "fake", ANTHROPIC_BASE_URL: `${baseUrl}/a3` });
   await complete(createProvider(settings).stream(conversation, EstimationResult));
   assert.deepEqual(bodies.get("a3")?.messages, conversation.messages);
+});
+
+test("una negativa del modelo es un intento fallido: se reintenta con el error, no cambia de proveedor y acaba en StructuredOutputError", async () => {
+  modes.set("r1", "refusal");
+  const settings = parseSettings({
+    LLM_PROVIDER: "anthropic",
+    ANTHROPIC_API_KEY: "fake",
+    ANTHROPIC_BASE_URL: `${baseUrl}/r1`,
+    FALLBACK_PROVIDER: "openai",
+    FALLBACK_MODEL: "gpt-4o-mini",
+    OPENAI_API_KEY: "fake",
+    OPENAI_BASE_URL: `${baseUrl}/r2/v1`,
+  });
+  const events: string[] = [];
+  await assert.rejects(async () => {
+    for await (const event of streamStructured(createProvider(settings), prompt, EstimationResult, 2)) events.push(event.kind);
+  }, StructuredOutputError);
+  assert.deepEqual(events, ["retry"]);
+  assert.equal(requests.get("r1"), 2, "un intento por cada STRUCTURED_MAX_ATTEMPTS");
+  assert.equal(requests.get("r2"), undefined, "el respaldo no se llama");
+  const [, assistant, correction] = bodies.get("r1")?.messages as { role: string; content: string }[];
+  assert.ok(assistant?.content, "Anthropic rechaza un mensaje assistant vacío");
+  assert.match(correction?.content ?? "", /se negó a responder/);
 });

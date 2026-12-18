@@ -12,7 +12,8 @@ export const ReferenceProject = z
   .object({
     name: z.string().min(1).max(100),
     summary: z.string().max(500).openapi({ description: "Qué se hizo, en una o dos frases" }),
-    hours: z.number().int().positive().openapi({ description: "Horas reales que costó" }),
+    // El máximo también impide meter un teléfono o una cuenta como número: este campo no pasa por los guardarraíles.
+    hours: z.number().int().positive().max(100_000).openapi({ description: "Horas reales que costó" }),
   })
   .openapi("ReferenceProject");
 

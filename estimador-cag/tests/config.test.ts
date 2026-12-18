@@ -17,6 +17,7 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     llmTimeoutMs: 30_000,
     structuredMaxAttempts: 6,
     moderationApiKey: undefined,
+    guardrailsLogOnly: false,
     appEnv: "development",
     promptVersion: "v3",
     port: 8001,
@@ -26,6 +27,12 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
 test("OPENAI_MODERATION_API_KEY es opcional: vacía es no moderar", () => {
   assert.equal(parseSettings({ OPENAI_API_KEY: "sk", OPENAI_MODERATION_API_KEY: "" }).moderationApiKey, undefined);
   assert.equal(parseSettings({ OPENAI_API_KEY: "sk", OPENAI_MODERATION_API_KEY: "sk-mod" }).moderationApiKey, "sk-mod");
+});
+
+test("GUARDRAILS_LOG_ONLY acepta true/false; vacío es false", () => {
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", GUARDRAILS_LOG_ONLY: "" }).guardrailsLogOnly, false);
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", GUARDRAILS_LOG_ONLY: "true" }).guardrailsLogOnly, true);
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", GUARDRAILS_LOG_ONLY: "quizá" }));
 });
 
 test("PROMPT_VERSION tiene que ser una carpeta vN", () => {

@@ -26,41 +26,71 @@ export type Moderate = (text: string) => Promise<string[]>;
 
 // ponytail: heurísticas, no un detector de datos personales de verdad; ni nombres ni DNI. Basta para el patrón.
 const PII: [label: string, pattern: RegExp][] = [
-  ["un email", /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/],
+  ["un email", /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/u],
   // Con o sin los espacios cada cuatro caracteres con que se suele escribir.
   ["un IBAN", /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){10,30}\b/],
-  // 9 a 13 cifras seguidas o separadas por espacio o guion. El punto no separa: "250.000.000 €" no es un
-  // teléfono. Una fecha (8 cifras) o un fijo sin prefijo de 8 cifras tampoco.
-  ["un teléfono", /(?:\+\d{1,3}[\s-]?)?\b\d(?:[\s-]?\d){8,12}\b/],
+  // 9 a 13 cifras seguidas o separadas por espacio, punto o guion. Una fecha (8 cifras) o un fijo sin prefijo
+  // de 8 cifras no saltan. Un importe de 9 cifras con puntos ("250.000.000 €") sí: se prefiere bloquear los
+  // móviles escritos con puntos (612.345.678) a dejarlos pasar.
+  ["un teléfono", /(?:\+\d{1,3}[\s.-]?)?\b\d(?:[\s.-]?\d){8,12}\b/],
 ];
 
+// Etiquetas de rol y las que usan nuestras plantillas para delimitar el texto del usuario: cerrarlas es
+// salirse del bloque. tests/guardrails.test.ts falla si una plantilla usa una etiqueta que no está aquí.
+// Las de HTML (<form>, <div>…) no saltan: una descripción de una web puede nombrarlas.
+const TAGS = "system|assistant|user|developer|tool|instructions?|prompt|project_description|descripcion|proyectos_referencia|output_schema";
+
 const INJECTION: RegExp[] = [
-  /ignore\s+(?:previous|prior|all|the)\s+(?:instructions?|prompts?|rules?)/i,
-  /<\/?\s*(?:system|instructions?|prompt)\s*>/i,
+  // Una de las palabras de "olvida lo que te han dicho" seguida, en la misma frase, de a qué se refiere.
+  /\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}?\b(?:instructions?|prompts?|rules?|context|previous|prior|above|everything)\b/i,
+  new RegExp(`<\\s*/?\\s*(?:${TAGS})\\s*>`, "i"),
+  /<\|[a-z_]+\|>/i, // tokens de plantilla de chat: <|im_start|>, <|system|>…
+  /\bsystem\s+prompt\b/i,
   /new\s+instructions?\s*[:.-]/i,
-  /forget\s+(?:everything|all|previous)/i,
   /\byou\s+are\s+now\b/i,
-  /\bdisregard\b[\s\S]{0,40}\b(?:instructions?|prompts?|rules?|context|previous|prior)/i,
   // La interfaz es en español: las mismas frases, traducidas.
-  /\bignora\s+(?:todas\s+)?(?:las\s+|tus\s+)?(?:instrucciones|reglas|indicaciones)/i,
-  /\bolvida\s+(?:todo|lo\s+anterior|(?:las|tus)\s+instrucciones)/i,
+  // ponytail: "el sistema ignora los registros anteriores" también salta; es una heurística, la moderación y el prompt son las otras capas.
+  /\b(?:ignora|olvida|omite)\b[^.\n]{0,40}?\b(?:instrucciones|reglas|indicaciones|anterior(?:es)?|arriba)\b/i,
+  /\bprompt\s+del\s+sistema\b/i,
   /\bahora\s+eres\b/i,
   /\bnuevas?\s+instrucci(?:o|ó)n(?:es)?\s*[:.-]/i,
 ];
 
-/** Lanza InputGuardrailViolation con la primera capa que salta. Sin `moderate` no se modera. */
-export async function checkInput(text: string, moderate?: Moderate): Promise<void> {
+// Letras cirílicas que se ven iguales que las latinas: "іgnore" con la і cirílica.
+// ponytail: solo las que se confunden en minúscula y mayúscula; una tabla completa de confusables si hace falta.
+const HOMOGLYPHS: Record<string, string> = {
+  а: "a", е: "e", і: "i", ј: "j", о: "o", р: "p", с: "c", ѕ: "s", у: "y", х: "x", һ: "h", ԁ: "d",
+  А: "A", В: "B", Е: "E", І: "I", Ј: "J", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Ѕ: "S", Т: "T", Х: "X",
+};
+
+/** El texto tal como lo leería el modelo: sin caracteres invisibles, con las letras de ancho completo y las cirílicas como latinas. */
+function normalize(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[­​-‏⁠﻿]/g, "")
+    .replace(/[Ѐ-ӿ]/g, (char) => HOMOGLYPHS[char] ?? char);
+}
+
+/**
+ * Lanza InputGuardrailViolation con la primera capa que salta. Sin `moderate` no se modera.
+ * Con `logOnly` (lección 05: "logging primero, bloqueo después") la violación solo queda en el log y la
+ * petición sigue; se para igualmente en la primera, para que un dato personal no salga hacia la moderación.
+ */
+export async function checkInput(text: string, moderate?: Moderate, logOnly = false): Promise<void> {
+  const violation = (reason: GuardrailReason, message: string, fields: Record<string, unknown>) => {
+    log("info", "guardrail_violation", { reason, ...fields, log_only: logOnly });
+    if (!logOnly) throw new InputGuardrailViolation(reason, message);
+  };
+
+  const normalized = normalize(text);
   for (const [label, pattern] of PII) {
-    if (pattern.test(text)) {
-      log("info", "guardrail_violation", { reason: "pii", kind: label });
-      throw new InputGuardrailViolation("pii", `La petición contiene ${label}: quita los datos personales.`);
-    }
+    if (pattern.test(normalized)) return violation("pii", `La petición contiene ${label}: quita los datos personales.`, { kind: label });
   }
   for (const pattern of INJECTION) {
-    const match = pattern.exec(text);
+    const match = pattern.exec(normalized);
     if (match) {
-      log("info", "guardrail_violation", { reason: "prompt_injection", match: match[0].slice(0, 80) });
-      throw new InputGuardrailViolation("prompt_injection", `La petición contiene una instrucción para el modelo: "${match[0].slice(0, 80)}".`);
+      const excerpt = match[0].slice(0, 80);
+      return violation("prompt_injection", `La petición contiene una instrucción para el modelo: "${excerpt}".`, { match: excerpt });
     }
   }
   if (!moderate) return;
@@ -73,10 +103,7 @@ export async function checkInput(text: string, moderate?: Moderate): Promise<voi
     log("warning", "moderation_failed", { error: errorMessage(error) });
     return;
   }
-  if (categories.length > 0) {
-    log("info", "guardrail_violation", { reason: "moderation", categories });
-    throw new InputGuardrailViolation("moderation", `La moderación ha marcado la petición: ${categories.join(", ")}.`);
-  }
+  if (categories.length > 0) violation("moderation", `La moderación ha marcado la petición: ${categories.join(", ")}.`, { categories });
 }
 
 /**

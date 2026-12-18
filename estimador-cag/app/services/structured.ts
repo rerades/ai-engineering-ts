@@ -62,7 +62,9 @@ export async function* streamStructured<T>(provider: Provider, prompt: ChatPromp
   let messages = prompt.messages;
   for (let attempt = 1; ; attempt++) {
     const completion = yield* attemptOnce(provider, { system: prompt.system, messages }, schema);
-    const validation = validate(schema, completion.text);
+    const validation: ReturnType<typeof validate<T>> = completion.refusal
+      ? { ok: false, errors: [`El modelo se negó a responder: ${completion.refusal}`] }
+      : validate(schema, completion.text);
     if (validation.ok) {
       yield { kind: "result", value: validation.value, attempts: attempt, completion };
       return;
@@ -72,7 +74,7 @@ export async function* streamStructured<T>(provider: Provider, prompt: ChatPromp
     yield { kind: "retry", attempt, maxAttempts, errors, completion };
     messages = [
       ...messages,
-      { role: "assistant", content: completion.text },
+      { role: "assistant", content: completion.text || "(sin respuesta)" }, // Anthropic rechaza un assistant vacío
       { role: "user", content: `Tu respuesta no cumple el esquema:\n${errors.map((error) => `- ${error}`).join("\n")}\nDevuelve el objeto JSON completo, corregido.` },
     ];
   }

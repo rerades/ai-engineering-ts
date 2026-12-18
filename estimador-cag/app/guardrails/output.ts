@@ -17,10 +17,7 @@ export const NOT_ESTIMATED_PHASE: Phase = {
 
 export function enforceScope(result: EstimationResult): EstimationResult {
   if (result.confidence_pct >= LOW_CONFIDENCE_THRESHOLD) return result;
-  const [only, ...rest] = result.phases;
-  const alreadyEmpty = rest.length === 0 && only?.name === NOT_ESTIMATED_PHASE.name && result.total_cost_eur === 0 && result.total_hours === 1;
-  if (alreadyEmpty && result.duration_weeks === 1) return result;
-
+  // Siempre se sustituye, también la fase "Not estimated" del propio modelo: su texto puede llevar un presupuesto.
   log("info", "enforce_scope_filtered", { confidence_pct: result.confidence_pct, phases: result.phases.length, total_cost_eur: result.total_cost_eur });
   return { ...result, phases: [NOT_ESTIMATED_PHASE], total_hours: NOT_ESTIMATED_PHASE.hours, total_cost_eur: 0, duration_weeks: 1 };
 }

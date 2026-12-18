@@ -60,6 +60,7 @@ Si el proveedor principal no llega a responder, se pasa al de respaldo, como el 
 | `LLM_TIMEOUT` | `30` | Segundos por petición |
 | `STRUCTURED_MAX_ATTEMPTS` | `6` | Intentos para que la respuesta cumpla el esquema ([Salida estructurada](#salida-estructurada)) |
 | `OPENAI_MODERATION_API_KEY` | vacío | Clave directa de OpenAI para la moderación ([Guardarraíles](#guardarraíles)). Vacío = sin moderación |
+| `GUARDRAILS_LOG_ONLY` | `false` | `true` = los guardarraíles de entrada registran lo que rechazarían y dejan pasar la petición |
 
 Con solo la clave de OpenRouter: `FALLBACK_PROVIDER=anthropic`, `FALLBACK_MODEL=claude-haiku-5-5`, `ANTHROPIC_API_KEY=<clave de OpenRouter>` y `ANTHROPIC_BASE_URL=https://openrouter.ai/api`.
 
@@ -121,13 +122,17 @@ Los `partial` salen de `partialParse`, el parser de JSON incompleto que trae el 
 
 Antes de mirar la caché y de llamar al modelo, `checkInput` revisa el texto libre de la petición (la descripción y los proyectos de referencia) en este orden:
 
-1. **Datos personales**, con regex: email, IBAN (con o sin espacios) y teléfono (9 a 13 cifras). No saltan con fechas, versiones (`v2.10.3`), importes (`250.000.000 €`) ni números de 8 cifras.
-2. **Instrucciones para el modelo**, con regex en inglés y en español: "ignore previous instructions", "olvida todo lo anterior", "ahora eres", etiquetas `<system>`…
+1. **Datos personales**, con regex: email (también con tildes o con la arroba de ancho completo), IBAN (con o sin espacios) y teléfono (9 a 13 cifras, separadas o no por espacio, punto o guion). No saltan con fechas, versiones (`v2.10.3`), importes de hasta 8 cifras (`1.500.000 €`) ni números de 8 cifras. Un importe de 9 cifras con puntos (`250.000.000 €`) sí salta: se prefiere eso a dejar pasar un móvil escrito `612.345.678`.
+2. **Instrucciones para el modelo**, con regex en inglés y en español: "ignore all previous instructions", "olvida todo lo anterior", "system prompt", etiquetas de rol (`<system>`, `<assistant>`, `<|im_start|>`) y las que delimitan el texto del usuario en las plantillas (`</descripcion>`). Antes se quitan los caracteres invisibles y se pasan a latinas las letras de ancho completo y las cirílicas que se confunden con ellas.
 3. **Moderación** con `omni-moderation-latest` de OpenAI, si hay `OPENAI_MODERATION_API_KEY`. Si la llamada falla, la petición sigue (fail-open) y queda `moderation_failed` en el log.
 
 Las regex van antes que la moderación para que un dato personal no salga hacia OpenAI. La primera capa que salta rechaza la petición con un 400; no se corrige ni se reintenta.
 
-A la salida, `enforceScope` es un filtro: si `confidence_pct < 30`, el resultado se queda con una sola fase `Not estimated` (1 h, 0 €), aunque el modelo haya devuelto fases con importes. Así no se lee un presupuesto en algo que el propio modelo no sabe estimar.
+Con `GUARDRAILS_LOG_ONLY=true` los guardarraíles no bloquean: registran `guardrail_violation` con `log_only: true` y la petición sigue. Es lo que la lección pide antes de activar un guardarraíl nuevo: mirar unas semanas qué habría rechazado y ajustar. Incluso así se para en la primera capa que salta, para que un dato personal no llegue a la moderación.
+
+A la salida, `enforceScope` es un filtro: si `confidence_pct < 30`, el resultado se queda con una sola fase `Not estimated` (1 h, 0 €), aunque el modelo haya devuelto fases con importes o un presupuesto escrito en el texto de su propia fase. En `/estimate/stream`, en cuanto un `partial` trae `confidence_pct < 30` deja de llevar fases e importes. Así no se lee un presupuesto en algo que el propio modelo no sabe estimar.
+
+Si el modelo se niega a responder (`refusal`), cuenta como un intento fallido: se le reintenta con el motivo, no se pasa al proveedor de respaldo, y si se agotan los intentos es un 502.
 
 ## Prompts versionados
 

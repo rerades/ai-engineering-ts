@@ -25,8 +25,8 @@ const DESCRIPTION = "Una web con formulario de contacto y blog";
 
 const contract = JSON.parse(await readFile(new URL("golden/api-contract.json", import.meta.url), "utf8"));
 
-function makeApp(provider: Provider = new FakeProvider(), moderate?: Moderate) {
-  const settings = parseSettings({ OPENAI_API_KEY: "fake" });
+function makeApp(provider: Provider = new FakeProvider(), moderate?: Moderate, env: Record<string, string> = {}) {
+  const settings = parseSettings({ OPENAI_API_KEY: "fake", ...env });
   // Igual que createProvider en producción: el proveedor siempre va envuelto en withFallback.
   return createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(provider), moderate }) });
 }
@@ -242,4 +242,31 @@ test("una respuesta fuera de alcance llega sin fases ni importes, también en el
 
   const events = await sseEvents(await post(makeApp(new ScriptedProvider([text])), "/api/v1/estimate/stream", body));
   assert.deepEqual((events.at(-1)?.data as { result: typeof result }).result.phases, [NOT_ESTIMATED_PHASE]);
+});
+
+test("en el stream, los parciales de una respuesta con poca confianza no llevan fases ni importes", async () => {
+  const outOfScope = { ...FAKE_RESULT, summary: "Out of scope: es una obra.", confidence_pct: 5 };
+  const app = makeApp(new ScriptedProvider([JSON.stringify(outOfScope)]));
+  const events = await sseEvents(await post(app, "/api/v1/estimate/stream", estimationRequest("Reformar el cuarto de baño de mi casa")));
+  const partials = events.filter(({ event }) => event === "partial").map(({ data }) => data as Record<string, unknown>);
+  assert.ok(partials.length > 0);
+  for (const partial of partials) {
+    if ((partial.confidence_pct as number) < 30) {
+      for (const key of ["phases", "total_hours", "total_cost_eur", "duration_weeks"]) assert.equal(partial[key], undefined, key);
+    }
+  }
+});
+
+test("con GUARDRAILS_LOG_ONLY, lo que el guardarraíl rechazaría llega al modelo (y queda en el log)", async () => {
+  const provider = new FakeProvider();
+  const app = makeApp(provider, undefined, { GUARDRAILS_LOG_ONLY: "true" });
+  const response = await post(app, "/api/v1/estimate", estimationRequest(`${DESCRIPTION}, contacto: ana@example.com`));
+  assert.equal(response.status, 200);
+  assert.equal(provider.calls, 1);
+});
+
+test("las horas de un proyecto de referencia tienen un máximo (no caben un teléfono ni un número de cuenta)", async () => {
+  const body = { ...estimationRequest(DESCRIPTION), reference_projects: [{ name: "Ana", summary: "su móvil", hours: 612345678 }] };
+  const response = await post(makeApp(), "/api/v1/estimate", body);
+  assert.equal(response.status, 422);
 });
