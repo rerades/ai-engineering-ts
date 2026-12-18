@@ -387,7 +387,7 @@
 
 <section id="s4"><div class="cols">
   <div>
-    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho, clase pendiente</p>
+    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho; de la clase, salida estructurada, streaming parcial y fallback (faltan guardrails y caché semántica)</p>
     <h2>El prompt sale del código y el usuario deja de escribirlo</h2>
     <p class="lead">Hasta la sesión 3, el usuario escribía lo que quería y el prompt era un texto dentro de <code>llm-service.ts</code>. Ahora un formulario produce cuatro campos con tipo, y el prompt vive en plantillas con versión que se rellenan con esos campos.</p>
 
@@ -459,13 +459,52 @@
     <p>Un test también hay que probarlo. El primer test de ramas pasaba con una errata metida a propósito en <code>narrative</code>: la rama salía vacía, pero vacía seguía siendo distinta de las otras dos. Ahora cada valor se compara también con un valor que no tiene rama.</p>
     <p>Hay otro test más cerca de la red: un servidor local hace de OpenAI y de Anthropic, y comprueba que el SDK envía <code>system</code> y <code>user</code> como mensajes separados.</p>
 
-    <h3>Lo que queda para el directo</h3>
+    <h3>La respuesta pasa a ser un dato</h3>
+    <p>Con el prompt <code>v3</code>, el modelo ya no escribe Markdown: devuelve un JSON con fases, horas, coste, confianza, duración y equipo, y el servidor lo valida con zod antes de dar nada por bueno. El total deja de ser un número que hay que buscar en el texto: es un campo, y el código puede comprobar que es la suma de las fases.</p>
+    <p>La validación tiene dos capas. El formato nativo de cada proveedor garantiza la forma: <code>response_format</code> en OpenAI y <code>output_config.format</code> en Anthropic, los dos generados desde el mismo esquema. Pero ningún proveedor sabe que <code>total_hours</code> tiene que ser una suma. Las reglas que cruzan campos solo las comprueba el código:</p>
+    <figure>
+      <figcaption>Una de las dos reglas de negocio, en <a href="https://github.com/rerades/ai-engineering-ts/blob/28366e3/estimador-cag/app/schemas.ts#L66-L90"><code>schemas.ts</code></a>. La otra: con confianza por debajo de 30, el resumen empieza por "Out of scope:"</figcaption>
+<pre><code>.superRefine((result, ctx) =&gt; {
+  const hours = sum(result.phases.map(({ hours }) =&gt; hours));
+  if (hours !== result.total_hours) {
+    ctx.addIssue({ code: "custom", path: ["total_hours"],
+      message: `Las horas de las fases suman ${hours}, pero total_hours es ${result.total_hours}: …` });
+  }
+  …</code></pre>
+    </figure>
+    <p>Si la respuesta no valida, no se tira: <a href="https://github.com/rerades/ai-engineering-ts/blob/28366e3/estimador-cag/app/services/structured.ts#L61-L79"><code>streamStructured</code></a> se la devuelve al modelo con el mensaje de error y le pide el JSON corregido, hasta 6 intentos (<code>STRUCTURED_MAX_ATTEMPTS</code>). Si los agota, responde 502. Por eso los mensajes de error están escritos para el modelo: dicen cuánto suman las fases y qué campo hay que cambiar.</p>
     <div class="table"><table>
-      <thead><tr><th>Idea</th><th>Hoy</th><th>Con la clase</th></tr></thead>
+      <thead><tr><th>Prueba real</th><th>Qué pasó</th></tr></thead>
       <tbody>
-        <tr><th>Salida estructurada</th><td>Markdown. Para encontrar el total hay que buscarlo en el texto.</td><td>Un JSON con fases, horas y coste. El programa suma y rechaza un total que no cuadra.</td></tr>
-        <tr><th>Guardrails</th><td>Solo se valida la forma de la petición.</td><td>Filtros antes y después del modelo: instrucciones maliciosas, datos personales o peticiones que no son de software.</td></tr>
-        <tr><th>Caché semántica</th><td>Exact-match: una coma de más y se vuelve a pagar.</td><td>Reconoce peticiones con el mismo significado aunque cambien las palabras.</td></tr>
+        <tr><th>gpt-4o-mini, nivel detallado</th><td>Las fases sumaban 280 h y el modelo dijo 300. Recibió el error y en el segundo intento devolvió 280.</td></tr>
+        <tr><th>Haiku 5.5, nivel detallado</th><td>13 fases, 518 h, válido al primer intento.</td></tr>
+        <tr><th>"Recomiéndame una receta de paella"</th><td>Los dos modelos: confianza 0–10, "Out of scope:" y una sola fase "Not estimated".</td></tr>
+        <tr><th>Una regla que el prompt no menciona</th><td>Los dos fallan el primer intento y la cumplen en el segundo: solo la conocían por el error.</td></tr>
+      </tbody></table></div>
+    <p>Con <code>v1</code> y <code>v2</code>, el total cuadraba una de cada cuatro veces. Con <code>v3</code> y la validación, el total que llega al usuario cuadra siempre, porque lo que no cuadra no sale. Cada intento deja su línea <code>llm_call</code> con <code>attempt</code> y <code>valid</code>: los intentos fallidos también se pagan.</p>
+    <p>Una trampa del SDK de Anthropic: su helper <code>zodOutputFormat</code> trae un <code>parse</code>, y con él el SDK valida la respuesta y lanza una excepción si no pasa. Así, una suma mal hecha de Claude acababa en un 502 sin reintento. La solución es enviar solo el esquema (<a href="https://github.com/rerades/ai-engineering-ts/blob/28366e3/estimador-cag/app/services/providers.ts#L128-L136"><code>anthropicFormat</code></a>) y validar en un único sitio.</p>
+
+    <h3>Enseñar un JSON mientras se escribe</h3>
+    <p>En la clase, la sesión 4 quita el streaming: un JSON a medias no se puede validar. Aquí se mantiene, porque una estimación detallada tarda 15 segundos. <code>partialParse</code>, el parser de JSON incompleto que trae el SDK de OpenAI, convierte el texto acumulado en un objeto a medias en cada trozo, y el servidor lo emite como evento <code>partial</code>. Un string puede llegar cortado; un número, no: llega entero o no llega, así que nunca se ve "8" cuando el modelo va a escribir "80".</p>
+    <div class="table"><table>
+      <thead><tr><th>Evento SSE</th><th>Qué hace el formulario</th></tr></thead>
+      <tbody>
+        <tr><th><code>partial</code></th><td>Pinta lo que haya: las fases aparecen de una en una.</td></tr>
+        <tr><th><code>retry</code></th><td>Borra lo parcial, que era del intento que no validó, y muestra "Reintento 2/6" con el error.</td></tr>
+        <tr><th><code>done</code></th><td>Pinta el resultado validado. En un acierto de caché es el único evento.</td></tr>
+      </tbody></table></div>
+    <p>Lo parcial no está validado: sirve para mirar, no para decidir. Al medir el streaming, una lección aparte: un cliente que recibe la respuesta entera al final hace parecer que el servidor no emite nada hasta terminar. Se mide con un cliente normal.</p>
+
+    <h3>Si un proveedor cae, responde otro</h3>
+    <p>Esto quedó pendiente de la sesión 3. <a href="https://github.com/rerades/ai-engineering-ts/blob/28366e3/estimador-cag/app/services/providers.ts#L168-L197"><code>withFallback</code></a> prueba el principal y, si falla antes del primer trozo (un 500, un 429, la red o el timeout, ya con los reintentos del SDK), pasa al de respaldo. Si fallan los dos, 503: el servicio no está. Si el principal se corta a mitad, no cambia: el cliente ya ha recibido parte de la respuesta y mezclar dos no tiene arreglo, así que es un 502. En una prueba real con un modelo principal que no existe, OpenRouter respondió 400 y la estimación la sirvió Haiku por 0,0006 $.</p>
+
+    <h3>Lo que queda de la clase</h3>
+    <div class="table"><table>
+      <thead><tr><th>Idea</th><th>Estado</th></tr></thead>
+      <tbody>
+        <tr><th>Salida estructurada</th><td>Hecha: JSON validado, reintentos con el error y streaming parcial.</td></tr>
+        <tr><th>Guardrails</th><td>Pendiente. Datos personales y prompt injection por expresiones regulares, moderación de OpenAI y un filtro de salida.</td></tr>
+        <tr><th>Caché semántica</th><td>Pendiente. Redis Stack con búsqueda vectorial, para reconocer peticiones con el mismo significado aunque cambien las palabras.</td></tr>
       </tbody></table></div>
     <p>Una forma correcta no garantiza un contenido correcto. Si pides estimar la reforma de un baño, el modelo puede devolver un JSON perfecto con fases de diseño, desarrollo y QA. El esquema comprueba la forma; los guardrails, el contenido.</p>
 
@@ -477,6 +516,9 @@
         <tr><th>Plantillas</th><td>Jinja2.</td><td>Nunjucks, con las diferencias de arriba.</td></tr>
         <tr><th>Formulario</th><td><code>st.form</code> de Streamlit.</td><td>Un <code>&lt;form&gt;</code> HTML y <code>client.ts</code>. El servidor le quita los tipos al servirlo, sin paso de build.</td></tr>
         <tr><th>Logs</th><td>structlog.</td><td>Una función de cuatro líneas que escribe JSON.</td></tr>
+        <tr><th>Reintentos de validación</th><td>Instructor con <code>max_retries</code>.</td><td>Un bucle propio de unas 50 líneas que hace lo mismo y además emite los parciales.</td></tr>
+        <tr><th>Streaming</th><td>Se quita: con JSON no hay texto que enseñar.</td><td>Se mantiene, con el JSON parcial.</td></tr>
+        <tr><th>Fallback</th><td>El Router de LiteLLM, que la ruta estructurada se salta.</td><td><code>withFallback</code>, también en la ruta estructurada.</td></tr>
       </tbody></table></div>
 
     <h3>Compruébalo</h3>
@@ -485,7 +527,11 @@
     <details><summary>Corriges una errata en <code>v1</code> ya publicada. ¿Qué se rompe?</summary>
       <p>Los logs y las respuestas que dicen "v1" pasan a referirse a dos prompts distintos. El test de huellas falla y te pide crear <code>v2</code>.</p></details>
     <details><summary>Todos los tests de plantilla pasan. ¿Puedes publicar?</summary>
-      <p>Sabes que el prompt dice lo que querías. No sabes si el modelo le hace caso. Antes de publicar, unas cuantas llamadas reales y, cuando llegue la salida estructurada, una validación en código.</p></details>
+      <p>Sabes que el prompt dice lo que querías. No sabes si el modelo le hace caso. Antes de publicar, unas cuantas llamadas reales y, desde <code>v3</code>, la validación en código.</p></details>
+    <details><summary>OpenAI ya devuelve un JSON que cumple el esquema estricto. ¿Para qué sirve zod?</summary>
+      <p>El esquema del proveedor dice qué campos hay y de qué tipo. No puede decir que <code>total_hours</code> sea la suma de las horas de las fases: eso cruza campos, y solo lo comprueba el código.</p></details>
+    <details><summary>¿Por qué el fallback solo cambia de proveedor antes del primer trozo?</summary>
+      <p>Después, el cliente ya tiene parte de la respuesta del primero. Si el segundo empezara de cero, saldría una mezcla de dos respuestas. Antes del primer trozo, cambiar no se nota.</p></details>
   </div>
   <aside class="map" data-session="4"></aside>
 </div></section>
@@ -503,7 +549,7 @@
   // Mapa: piezas en el orden en que las recorre una petición. `from` es la sesión en que
   // aparecen y `until` la última en que siguen. Para una sesión nueva, añade aquí sus piezas.
   // Los enlaces apuntan al commit con el código de cada sesión. `todo` marca lo que aún no está construido.
-  const commitFor = (session) => (session >= 4 ? "2332157" : "b2e489d");
+  const commitFor = (session) => (session >= 4 ? "28366e3" : "b2e489d");
   const codeUrl = (session, file) => `https://github.com/rerades/ai-engineering-ts/blob/${commitFor(session)}/estimador-cag/app/${file}`;
   const PIECES = [
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
@@ -517,9 +563,9 @@
     { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4, todo: true },
     { name: "System prompt", text: "Instrucciones y tres ejemplos", file: "services/llm-service.ts", from: 2, until: 3 },
     { name: "Llamada a la API", text: "Mensajes, temperatura y límite", file: "services/providers.ts", from: 1, until: 2 },
-    { name: "Proveedor", text: "OpenAI o Anthropic, con la misma interfaz", file: "services/providers.ts", from: 3 },
+    { name: "Proveedor", text: "OpenAI o Anthropic, con la misma interfaz y, desde la sesión 4, uno de respaldo", file: "services/providers.ts", from: 3 },
     { name: "Modelo", text: "Lee el texto y escribe la respuesta", from: 1 },
-    { name: "Validación", text: "Comprueba la forma, la suma y el contenido", from: 4, todo: true },
+    { name: "Validación", text: "Esquema zod con las sumas; si no valida, el modelo reintenta con el error", file: "services/structured.ts", from: 4 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];

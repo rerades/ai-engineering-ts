@@ -14,7 +14,7 @@ import nunjucks from "nunjucks";
 import { log } from "../log.ts";
 import type { EstimationRequest } from "../schemas.ts";
 
-export const DEFAULT_PROMPT_VERSION = "v1";
+export const DEFAULT_PROMPT_VERSION = "v3";
 
 const PROMPTS_DIR = new URL(".", import.meta.url);
 

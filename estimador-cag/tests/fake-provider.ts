@@ -1,8 +1,31 @@
-import type { EstimationRequest } from "../app/schemas.ts";
-import type { Completion, Prompt, Provider, StreamItem } from "../app/services/providers.ts";
+import type { z } from "zod";
 
-export const FAKE_TEXT_PARTS = ["## Estimación", " de prueba"];
+import type { EstimationRequest, EstimationResult } from "../app/schemas.ts";
+import type { ChatPrompt, Completion, Provider, StreamItem } from "../app/services/providers.ts";
+
+/** Una estimación que cumple el esquema y las dos reglas de negocio. */
+export const FAKE_RESULT: EstimationResult = {
+  summary: "Web corporativa con formulario de contacto y blog administrable.",
+  confidence_pct: 80,
+  phases: [
+    { name: "Diseño", hours: 20, cost_eur: 1000, summary: "Wireframes y diseño visual de las páginas." },
+    { name: "Desarrollo", hours: 60, cost_eur: 3000, summary: "Maquetación, formulario de contacto y blog." },
+  ],
+  total_hours: 80,
+  total_cost_eur: 4000,
+  duration_weeks: 3,
+  team: "1 desarrollador full-stack y 1 diseñador a media jornada",
+};
+const FAKE_JSON = JSON.stringify(FAKE_RESULT);
+/** El JSON de FAKE_RESULT partido en dos trozos, como llegaría por streaming. */
+export const FAKE_TEXT_PARTS = [FAKE_JSON.slice(0, 40), FAKE_JSON.slice(40)];
+
+/** El proveedor falla al recibir la petición, antes del primer trozo (como un 500 o un timeout). */
 export const FAILING_DESCRIPTION = "boom: esta descripción hace fallar al proveedor falso";
+/** El proveedor emite el primer trozo y luego se corta. */
+export const MIDSTREAM_FAILING_DESCRIPTION = "corte: el proveedor falso se cae a mitad del stream";
+/** El proveedor responde siempre algo que no es el JSON del esquema. */
+export const INVALID_OUTPUT_DESCRIPTION = "basura: el proveedor falso nunca devuelve JSON válido";
 
 /** Una petición válida con la descripción dada (mínimo 20 caracteres). */
 export const estimationRequest = (description: string, overrides: Partial<EstimationRequest> = {}): EstimationRequest => ({
@@ -13,24 +36,55 @@ export const estimationRequest = (description: string, overrides: Partial<Estima
   ...overrides,
 });
 
+const completion = (text: string): Completion => ({
+  text,
+  provider: "openai",
+  model: "fake-model",
+  inputTokens: 10,
+  outputTokens: 5,
+  costUsd: 0.001,
+  cached: false,
+});
+
 export class FakeProvider implements Provider {
   calls = 0;
-  lastPrompt: Prompt | undefined;
+  lastPrompt: ChatPrompt | undefined;
+  lastFormat: z.ZodType | undefined;
+  readonly label: string;
 
-  private completion(prompt: Prompt): Completion {
+  constructor(label = "fake:fake-model") {
+    this.label = label;
+  }
+
+  async *stream(prompt: ChatPrompt, format: z.ZodType): AsyncGenerator<StreamItem> {
     this.calls += 1;
     this.lastPrompt = prompt;
-    if (prompt.userPrompt.includes(FAILING_DESCRIPTION)) throw new Error("boom");
-    return { text: FAKE_TEXT_PARTS.join(""), model: "fake-model", inputTokens: 10, outputTokens: 5, costUsd: 0.001, cached: false };
+    this.lastFormat = format;
+    const user = prompt.messages[0]?.content ?? "";
+    if (user.includes(FAILING_DESCRIPTION)) throw new Error("boom");
+    const parts = user.includes(INVALID_OUTPUT_DESCRIPTION) ? ["no es ", "json"] : FAKE_TEXT_PARTS;
+    yield { kind: "text", text: parts[0] ?? "" };
+    if (user.includes(MIDSTREAM_FAILING_DESCRIPTION)) throw new Error("corte");
+    for (const text of parts.slice(1)) yield { kind: "text", text };
+    yield { kind: "done", completion: completion(parts.join("")) };
+  }
+}
+
+/** Responde, en orden, los textos del guion: uno por llamada. Guarda el prompt de cada llamada. */
+export class ScriptedProvider implements Provider {
+  readonly label = "guion:fake-model";
+  readonly prompts: ChatPrompt[] = [];
+  private readonly script: string[];
+
+  constructor(script: string[]) {
+    this.script = script;
   }
 
-  async complete(prompt: Prompt): Promise<Completion> {
-    return this.completion(prompt);
-  }
-
-  async *stream(prompt: Prompt): AsyncGenerator<StreamItem> {
-    const completion = this.completion(prompt);
-    for (const text of FAKE_TEXT_PARTS) yield { kind: "text", text };
-    yield { kind: "done", completion };
+  async *stream(prompt: ChatPrompt): AsyncGenerator<StreamItem> {
+    this.prompts.push(prompt);
+    const text = this.script[this.prompts.length - 1];
+    if (text === undefined) throw new Error("el guion no tiene más respuestas");
+    yield { kind: "text", text };
+    yield { kind: "done", completion: completion(text) };
   }
 }

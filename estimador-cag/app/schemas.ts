@@ -31,10 +31,72 @@ export const EstimationRequest = z
   })
   .openapi("EstimationRequest");
 
+// --- Salida estructurada ------------------------------------------------------------------------
+// Lo que devuelve el modelo. Los rangos van al JSON Schema que recibe el proveedor; las dos reglas
+// de negocio (superRefine) solo las comprueba zod, y si fallan su mensaje vuelve al modelo en el
+// siguiente intento (services/structured.ts). Por eso los mensajes dicen qué corregir.
+
+export const OUT_OF_SCOPE_PREFIX = "Out of scope:";
+export const LOW_CONFIDENCE_THRESHOLD = 30;
+
+export const Phase = z
+  .object({
+    name: z.string().min(1).max(80),
+    hours: z.number().int().min(1).max(5000),
+    cost_eur: z.number().int().min(0).max(1_000_000),
+    summary: z.string().min(10).max(600),
+  })
+  .openapi("Phase");
+
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+
+// El orden de los campos es deliberado: las fases van antes que los totales, así el modelo (que genera
+// de izquierda a derecha) decide las fases primero y luego solo tiene que sumarlas. Con los totales
+// delante elige una cifra redonda y ajusta las fases a ella, y ahí es donde falla la suma.
+export const EstimationResult = z
+  .object({
+    summary: z.string().min(10).max(1500),
+    confidence_pct: z.number().int().min(0).max(100),
+    phases: z.array(Phase).min(1).max(15),
+    total_hours: z.number().int().min(1).max(50_000),
+    total_cost_eur: z.number().int().min(0).max(5_000_000),
+    duration_weeks: z.number().int().min(1).max(104),
+    team: z.string().min(3).max(300),
+  })
+  .superRefine((result, ctx) => {
+    const hours = sum(result.phases.map(({ hours }) => hours));
+    if (hours !== result.total_hours) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["total_hours"],
+        message: `Las horas de las fases suman ${hours}, pero total_hours es ${result.total_hours}: total_hours tiene que ser la suma de las fases`,
+      });
+    }
+    const cost = sum(result.phases.map(({ cost_eur }) => cost_eur));
+    if (cost !== result.total_cost_eur) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["total_cost_eur"],
+        message: `El coste de las fases suma ${cost}, pero total_cost_eur es ${result.total_cost_eur}: total_cost_eur tiene que ser la suma de las fases`,
+      });
+    }
+    if (result.confidence_pct < LOW_CONFIDENCE_THRESHOLD && !result.summary.startsWith(OUT_OF_SCOPE_PREFIX)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["summary"],
+        message: `Con confidence_pct < ${LOW_CONFIDENCE_THRESHOLD} el summary tiene que empezar por "${OUT_OF_SCOPE_PREFIX}" y explicar qué falta para estimar`,
+      });
+    }
+  })
+  .openapi("EstimationResult");
+
+export const CacheKind = z.enum(["exact", "semantic"]).openapi("CacheKind");
+
 export const EstimationResponse = z
   .object({
-    text: z.string(),
-    prompt_version: z.string().openapi({ description: "Versión del prompt que generó el texto" }),
+    result: EstimationResult,
+    prompt_version: z.string().openapi({ description: "Versión del prompt que generó el resultado" }),
+    cached: CacheKind.nullable().openapi({ description: "De qué caché viene el resultado; null si lo generó el modelo ahora" }),
   })
   .openapi("EstimationResponse");
 
@@ -48,4 +110,7 @@ export type ProjectType = z.infer<typeof ProjectType>;
 export type DetailLevel = z.infer<typeof DetailLevel>;
 export type OutputFormat = z.infer<typeof OutputFormat>;
 export type EstimationRequest = z.infer<typeof EstimationRequest>;
+export type Phase = z.infer<typeof Phase>;
+export type EstimationResult = z.infer<typeof EstimationResult>;
+export type CacheKind = z.infer<typeof CacheKind>;
 export type EstimationResponse = z.infer<typeof EstimationResponse>;

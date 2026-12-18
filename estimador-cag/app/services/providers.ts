@@ -1,24 +1,29 @@
 /**
- * Wrapper de proveedores: misma interfaz para OpenAI y Anthropic.
+ * Wrapper de proveedores: misma interfaz para OpenAI y Anthropic, y fallback entre ellos.
  *
- * Cada proveedor expone `complete` (llamada normal) y `stream` (fragmentos de texto y, al
- * final, el Completion con el uso). El resto de la app solo ve Completion.
+ * Cada proveedor expone `stream`: fragmentos de texto y, al final, el Completion con el uso.
+ * Los reintentos son los del SDK (maxRetries, timeout); withFallback pasa al respaldo si el
+ * principal no llega a emitir nada. El resto de la app solo ve Completion.
  */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import OpenAI from "openai";
+import { zodResponseFormat } from "openai/helpers/zod";
 import { z } from "zod";
 
-import type { ProviderName, Settings } from "../config.ts";
+import type { ProviderName, ProviderSettings, Settings } from "../config.ts";
+import { errorMessage, log } from "../log.ts";
 
 const OPENAI_TEMPERATURE = 0.2; // estimar es casi determinista
-const OPENAI_MAX_TOKENS = 1500; // techo de seguridad, no control de longitud
+const OPENAI_MAX_TOKENS = 4000; // techo de seguridad, no control de longitud (15 fases en JSON caben)
 // Claude piensa siempre (thinking adaptativo) y ese pensamiento cuenta contra max_tokens,
 // así que el techo es más alto. Sin temperature: los Claude actuales la rechazan.
 const ANTHROPIC_MAX_TOKENS = 16000;
 
 export type Completion = {
   readonly text: string;
+  readonly provider: ProviderName; // el que respondió: con fallback puede no ser LLM_PROVIDER
   readonly model: string; // el modelo que realmente sirvió la respuesta
   readonly inputTokens: number;
   readonly outputTokens: number;
@@ -28,12 +33,17 @@ export type Completion = {
 
 export type StreamItem = { readonly kind: "text"; readonly text: string } | { readonly kind: "done"; readonly completion: Completion };
 
-export type Prompt = { readonly systemPrompt: string; readonly userPrompt: string };
+export type ChatMessage = { readonly role: "user" | "assistant"; readonly content: string };
+/** El system aparte y la conversación: un intento fallido añade la respuesta mala y el error. */
+export type ChatPrompt = { readonly system: string; readonly messages: readonly ChatMessage[] };
 
 export type Provider = {
-  complete(prompt: Prompt): Promise<Completion>;
-  stream(prompt: Prompt): AsyncGenerator<StreamItem>;
+  readonly label: string; // "openai:gpt-4o-mini", para los logs
+  /** `format` es el esquema zod que el proveedor impone con su salida estructurada nativa. */
+  stream(prompt: ChatPrompt, format: z.ZodType): AsyncGenerator<StreamItem>;
 };
+
+type ClientOptions = { readonly maxRetries: number; readonly timeout: number };
 
 // OpenRouter añade usage.cost, que no está en los tipos de ningún SDK.
 const OpenRouterUsage = z.object({ cost: z.number() });
@@ -43,43 +53,26 @@ function openRouterCost(usage: unknown): number | null {
   return parsed.success ? parsed.data.cost : null;
 }
 
-function createOpenAIProvider(settings: Settings): Provider {
-  const client = new OpenAI({ apiKey: settings.apiKey, baseURL: settings.baseUrl });
-  const params = ({ systemPrompt, userPrompt }: Prompt) => ({
-    model: settings.llmModel,
-    messages: [
-      { role: "system" as const, content: systemPrompt },
-      { role: "user" as const, content: userPrompt },
-    ],
-    temperature: OPENAI_TEMPERATURE,
-    max_tokens: OPENAI_MAX_TOKENS,
-  });
-
+function createOpenAIProvider({ model, apiKey, baseUrl }: ProviderSettings, options: ClientOptions): Provider {
+  const client = new OpenAI({ apiKey, baseURL: baseUrl, ...options });
   return {
-    async complete(prompt) {
-      const response = await client.chat.completions.create(params(prompt));
-      if (!response.usage) throw new Error("El proveedor no devolvió el uso de tokens");
-      return {
-        text: response.choices[0]?.message.content ?? "",
-        model: response.model,
-        inputTokens: response.usage.prompt_tokens,
-        outputTokens: response.usage.completion_tokens,
-        costUsd: openRouterCost(response.usage),
-        cached: false,
-      };
-    },
+    label: `openai:${model}`,
 
-    async *stream(prompt) {
+    async *stream({ system, messages }, format) {
       const stream = await client.chat.completions.create({
-        ...params(prompt),
+        model,
+        messages: [{ role: "system", content: system }, ...messages],
+        response_format: zodResponseFormat(format, "estimation"),
+        temperature: OPENAI_TEMPERATURE,
+        max_tokens: OPENAI_MAX_TOKENS,
         stream: true,
         stream_options: { include_usage: true },
       });
       const parts: string[] = [];
-      let model = settings.llmModel;
+      let served = model;
       let usage: OpenAI.CompletionUsage | undefined;
       for await (const chunk of stream) {
-        model = chunk.model || model;
+        served = chunk.model || served;
         usage = chunk.usage ?? usage; // llega en el último chunk, sin choices
         const text = chunk.choices[0]?.delta.content;
         if (text) {
@@ -92,7 +85,8 @@ function createOpenAIProvider(settings: Settings): Provider {
         kind: "done",
         completion: {
           text: parts.join(""),
-          model,
+          provider: "openai",
+          model: served,
           inputTokens: usage.prompt_tokens,
           outputTokens: usage.completion_tokens,
           costUsd: openRouterCost(usage),
@@ -103,25 +97,21 @@ function createOpenAIProvider(settings: Settings): Provider {
   };
 }
 
-function createAnthropicProvider(settings: Settings): Provider {
+function createAnthropicProvider({ model, apiKey, baseUrl }: ProviderSettings, options: ClientOptions): Provider {
   // baseUrl undefined = API de Anthropic; https://openrouter.ai/api = OpenRouter
-  const client = new Anthropic({ apiKey: settings.apiKey, baseURL: settings.baseUrl });
-  const params = ({ systemPrompt, userPrompt }: Prompt) => ({
-    model: settings.llmModel,
-    max_tokens: ANTHROPIC_MAX_TOKENS,
-    system: systemPrompt,
-    messages: [{ role: "user" as const, content: userPrompt }],
-  });
-
+  const client = new Anthropic({ apiKey, baseURL: baseUrl, ...options });
   return {
-    async complete(prompt) {
-      const message = await client.messages.create(params(prompt));
-      return fromMessage(message, openRouterCost(message.usage));
-    },
+    label: `anthropic:${model}`,
 
-    async *stream(prompt) {
+    async *stream({ system, messages }, format) {
       let costUsd: number | null = null;
-      const stream = client.messages.stream(params(prompt));
+      const stream = client.messages.stream({
+        model,
+        max_tokens: ANTHROPIC_MAX_TOKENS,
+        system,
+        messages: [...messages],
+        output_config: { format: anthropicFormat(format) },
+      });
       for await (const event of stream) {
         if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
           yield { kind: "text", text: event.delta.text };
@@ -135,12 +125,23 @@ function createAnthropicProvider(settings: Settings): Provider {
   };
 }
 
+/**
+ * El helper pasa a la descripción las restricciones que Anthropic no admite (min, max…). Solo se envía
+ * el esquema: con su `parse`, el SDK valida él mismo y lanza, y entonces streamStructured no podría
+ * devolverle el error al modelo.
+ */
+function anthropicFormat(format: z.ZodType) {
+  const { type, schema } = zodOutputFormat(format);
+  return { type, schema };
+}
+
 function fromMessage(message: Anthropic.Message, costUsd: number | null): Completion {
   if (message.stop_reason === "refusal") {
     throw new Error(`El modelo rechazó la petición: ${JSON.stringify(message.stop_details)}`);
   }
   return {
     text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(""),
+    provider: "anthropic",
     model: message.model,
     inputTokens: message.usage.input_tokens,
     outputTokens: message.usage.output_tokens,
@@ -149,11 +150,60 @@ function fromMessage(message: Anthropic.Message, costUsd: number | null): Comple
   };
 }
 
-const PROVIDERS: Record<ProviderName, (settings: Settings) => Provider> = {
+/** Ningún proveedor llegó a responder: el servicio no está disponible (503), no es un fallo de la respuesta (502). */
+export class ProvidersUnavailableError extends Error {
+  constructor(failures: { label: string; error: unknown }[]) {
+    super(`Ningún proveedor del LLM disponible: ${failures.map(({ label, error }) => `${label}: ${errorMessage(error)}`).join("; ")}`);
+    this.name = "ProvidersUnavailableError";
+  }
+}
+
+/**
+ * Prueba los proveedores en orden y se queda con el primero que emite algo. Un fallo antes del primer
+ * elemento (HTTP, red, timeout, ya con los reintentos del SDK) pasa al siguiente; si fallan todos,
+ * ProvidersUnavailableError.
+ */
+// ponytail: un corte a mitad de stream se propaga sin cambiar de proveedor; hacerlo exigiría
+// descartar lo ya emitido al cliente. Añadirlo si los cortes a mitad resultan frecuentes.
+export function withFallback(primary: Provider, fallback?: Provider): Provider {
+  const providers = fallback ? [primary, fallback] : [primary];
+  return {
+    label: providers.map(({ label }) => label).join(" → "),
+
+    async *stream(prompt, format) {
+      const failures: { label: string; error: unknown }[] = [];
+      for (const provider of providers) {
+        const stream = provider.stream(prompt, format);
+        let first: IteratorResult<StreamItem>;
+        try {
+          first = await stream.next();
+        } catch (error) {
+          failures.push({ label: provider.label, error });
+          log("error", "llm_provider_failed", { provider: provider.label, error: errorMessage(error) });
+          continue;
+        }
+        try {
+          if (first.done) return;
+          yield first.value;
+          yield* stream;
+        } finally {
+          await stream.return(undefined); // si el cliente corta a medias, se cierra también la petición HTTP
+        }
+        return;
+      }
+      throw new ProvidersUnavailableError(failures);
+    },
+  };
+}
+
+const PROVIDERS: Record<ProviderName, (settings: ProviderSettings, options: ClientOptions) => Provider> = {
   openai: createOpenAIProvider,
   anthropic: createAnthropicProvider,
 };
 
+/** El proveedor principal con su respaldo (si hay), cada uno con los reintentos y el timeout de Settings. */
 export function createProvider(settings: Settings): Provider {
-  return PROVIDERS[settings.llmProvider](settings);
+  const options = { maxRetries: settings.llmRetries, timeout: settings.llmTimeoutMs };
+  const create = (provider: ProviderSettings) => PROVIDERS[provider.provider](provider, options);
+  return withFallback(create(settings.primary), settings.fallback && create(settings.fallback));
 }

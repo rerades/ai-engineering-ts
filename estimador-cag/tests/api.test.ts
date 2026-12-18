@@ -6,16 +6,30 @@ import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
 import { renderEstimationPrompt } from "../app/prompts/loader.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
-import { estimationRequest, FAILING_DESCRIPTION, FAKE_TEXT_PARTS, FakeProvider } from "./fake-provider.ts";
+import { withFallback } from "../app/services/providers.ts";
+import {
+  estimationRequest,
+  FAILING_DESCRIPTION,
+  FAKE_RESULT,
+  FakeProvider,
+  INVALID_OUTPUT_DESCRIPTION,
+  FAKE_TEXT_PARTS,
+  MIDSTREAM_FAILING_DESCRIPTION,
+  ScriptedProvider,
+} from "./fake-provider.ts";
+import type { Provider } from "../app/services/providers.ts";
 
 const DESCRIPTION = "Una web con formulario de contacto y blog";
 
 const contract = JSON.parse(await readFile(new URL("golden/api-contract.json", import.meta.url), "utf8"));
 
-function makeApp() {
+function makeApp(provider: Provider = new FakeProvider()) {
   const settings = parseSettings({ OPENAI_API_KEY: "fake" });
-  return createApp({ settings, estimator: createEstimator({ settings, provider: new FakeProvider() }) });
+  // Igual que createProvider en producción: el proveedor siempre va envuelto en withFallback.
+  return createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(provider) }) });
 }
+
+const firstPartial = JSON.parse(`${FAKE_TEXT_PARTS[0]}"}`);
 
 const shape = (body: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(body).map(([key, value]) => [key, value === null ? "null" : typeof value]));
@@ -41,16 +55,31 @@ test("GET /health tiene el contrato de Python", async () => {
   assert.deepEqual(shape(await response.json()), contract.health.shape);
 });
 
-test("POST /api/v1/estimate devuelve el texto y la versión del prompt", async () => {
-  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(DESCRIPTION));
+test("POST /api/v1/estimate devuelve el resultado validado, la versión del prompt y de qué caché viene", async () => {
+  const app = makeApp();
+  const response = await post(app, "/api/v1/estimate", estimationRequest(DESCRIPTION));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
+  assert.deepEqual(await response.json(), { result: FAKE_RESULT, prompt_version: "v3", cached: null });
+  const again = await (await post(app, "/api/v1/estimate", estimationRequest(DESCRIPTION))).json();
+  assert.equal(again.cached, "exact");
 });
 
-test("un fallo del LLM es un 502 con el mismo detail que Python", async () => {
+test("si el LLM no devuelve una estimación válida tras todos los intentos, es un 502", async () => {
+  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(INVALID_OUTPUT_DESCRIPTION));
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).detail, /^Error llamando al LLM: .*6 intentos/);
+});
+
+test("si ningún proveedor llega a responder, /estimate es un 503", async () => {
   const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(FAILING_DESCRIPTION));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { detail: "Ningún proveedor del LLM disponible: fake:fake-model: boom" });
+});
+
+test("un corte del LLM a mitad de la respuesta es un 502 con el detail de Python", async () => {
+  const response = await post(makeApp(), "/api/v1/estimate", estimationRequest(MIDSTREAM_FAILING_DESCRIPTION));
   assert.equal(response.status, contract.llm_failure.status);
-  assert.deepEqual(await response.json(), contract.llm_failure.body);
+  assert.deepEqual(await response.json(), { detail: "Error llamando al LLM: corte" });
 });
 
 test("una petición que no cumple el esquema es un 422 que señala el campo", async () => {
@@ -75,19 +104,41 @@ test("un JSON malformado es un 422 json_invalid, como en FastAPI", async () => {
   assert.equal((await response.json()).detail[0].type, "json_invalid");
 });
 
-test("POST /api/v1/estimate/stream emite el texto a trozos y termina con el cuerpo de /estimate", async () => {
-  const response = await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(DESCRIPTION));
+test("POST /api/v1/estimate/stream emite los parciales y termina con un done con el cuerpo de /estimate", async () => {
+  const app = makeApp();
+  const response = await post(app, "/api/v1/estimate/stream", estimationRequest(DESCRIPTION));
   assert.equal(response.headers.get("content-type"), "text/event-stream");
-  const events = await sseEvents(response);
-  const done = events.at(-1);
-  assert.deepEqual(events.slice(0, -1), FAKE_TEXT_PARTS.map((text) => ({ event: "text", data: text })));
-  assert.equal(done?.event, "done");
-  assert.deepEqual(done.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v1" });
+  assert.deepEqual(await sseEvents(response), [
+    { event: "partial", data: firstPartial },
+    { event: "partial", data: FAKE_RESULT },
+    { event: "done", data: { result: FAKE_RESULT, prompt_version: "v3", cached: null } },
+  ]);
+
+  const hit = await sseEvents(await post(app, "/api/v1/estimate/stream", estimationRequest(DESCRIPTION)));
+  assert.deepEqual(hit, [{ event: "done", data: { result: FAKE_RESULT, prompt_version: "v3", cached: "exact" } }], "un hit de caché es solo el done");
 });
 
-test("un fallo del LLM en el stream termina con un evento error", async () => {
-  const events = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(FAILING_DESCRIPTION)));
-  assert.deepEqual(events, [{ event: "error", data: contract.llm_failure.body }]);
+test("en el stream, una respuesta que no valida emite retry con los errores y vuelven los parciales del intento nuevo", async () => {
+  const bad = { ...FAKE_RESULT, total_hours: 1 };
+  const events = await sseEvents(await post(makeApp(new ScriptedProvider([JSON.stringify(bad), JSON.stringify(FAKE_RESULT)])), "/api/v1/estimate/stream", estimationRequest(DESCRIPTION)));
+  assert.deepEqual(
+    events.map(({ event }) => event),
+    ["partial", "retry", "partial", "done"],
+  );
+  const retry = events[1]?.data as { attempt: number; max_attempts: number; errors: string[] };
+  assert.deepEqual([retry.attempt, retry.max_attempts], [1, 6]);
+  assert.match(retry.errors.join("\n"), /total_hours/);
+});
+
+test("en el stream, un fallo termina con un evento error que lleva el código que tendría /estimate", async () => {
+  const unavailable = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(FAILING_DESCRIPTION)));
+  assert.deepEqual(unavailable, [{ event: "error", data: { status: 503, detail: "Ningún proveedor del LLM disponible: fake:fake-model: boom" } }]);
+
+  const cut = await sseEvents(await post(makeApp(), "/api/v1/estimate/stream", estimationRequest(MIDSTREAM_FAILING_DESCRIPTION)));
+  assert.deepEqual(cut, [
+    { event: "partial", data: firstPartial },
+    { event: "error", data: { status: 502, detail: "Error llamando al LLM: corte" } },
+  ]);
 });
 
 test("POST /api/v1/prompt devuelve el prompt renderizado sin llamar al modelo", async () => {
@@ -117,9 +168,9 @@ test("?prompt_version elige la versión del prompt en /estimate, /estimate/strea
   const app = makeApp();
   const body = estimationRequest(DESCRIPTION);
   assert.equal((await (await post(app, "/api/v1/estimate?prompt_version=v2", body)).json()).prompt_version, "v2");
-  assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v1", "sin query, PROMPT_VERSION");
+  assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v3", "sin query, PROMPT_VERSION");
   const events = await sseEvents(await post(app, "/api/v1/estimate/stream?prompt_version=v2", body));
-  assert.deepEqual(events.at(-1)?.data, { text: FAKE_TEXT_PARTS.join(""), prompt_version: "v2" });
+  assert.equal((events.at(-1)?.data as { prompt_version: string }).prompt_version, "v2");
   const prompt = await (await post(app, "/api/v1/prompt?prompt_version=v2", body)).json();
   assert.equal(prompt.system, renderEstimationPrompt(body, "v2").system);
 });

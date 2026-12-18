@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const optional = z.preprocess((value) => (value === "" ? undefined : value), z.string().optional());
+const Provider = z.enum(["openai", "anthropic"]);
 
 const EnvSchema = z
   .object({
@@ -8,38 +9,56 @@ const EnvSchema = z
     OPENAI_BASE_URL: z.string().default("https://openrouter.ai/api/v1"),
     ANTHROPIC_API_KEY: optional,
     ANTHROPIC_BASE_URL: optional, // vacío = API de Anthropic; https://openrouter.ai/api = OpenRouter
-    LLM_PROVIDER: z.enum(["openai", "anthropic"]).default("openai"),
+    LLM_PROVIDER: Provider.default("openai"),
     LLM_MODEL: z.string().default("gpt-4o-mini"),
+    // Respaldo: otro proveedor (o modelo) al que se pasa si el principal no llega a responder. Vacío = sin respaldo.
+    FALLBACK_PROVIDER: z.preprocess((value) => (value === "" ? undefined : value), Provider.optional()),
+    FALLBACK_MODEL: optional,
+    LLM_RETRIES: z.coerce.number().int().min(0).default(1), // reintentos del SDK por proveedor (5xx, 429, red, timeout)
+    LLM_TIMEOUT: z.coerce.number().positive().default(30), // segundos por petición
+    // Intentos para que la respuesta cumpla EstimationResult; cada fallo vuelve al modelo con el error.
+    STRUCTURED_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(6),
     APP_ENV: z.string().default("development"),
-    PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v1"), // carpeta de app/prompts/estimation/
+    PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v3"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
   })
   .transform((env, ctx) => {
     const credentials = {
       openai: { apiKey: env.OPENAI_API_KEY, baseUrl: env.OPENAI_BASE_URL },
       anthropic: { apiKey: env.ANTHROPIC_API_KEY, baseUrl: env.ANTHROPIC_BASE_URL },
-    }[env.LLM_PROVIDER];
-    const { apiKey, baseUrl } = credentials;
-    if (!apiKey) {
-      ctx.addIssue({
-        code: "custom",
-        message: `Falta ${env.LLM_PROVIDER.toUpperCase()}_API_KEY para LLM_PROVIDER=${env.LLM_PROVIDER}`,
-      });
-      return z.NEVER;
+    };
+    const providerSettings = (provider: ProviderName, model: string, role: "LLM_PROVIDER" | "FALLBACK_PROVIDER") => {
+      const { apiKey, baseUrl } = credentials[provider];
+      if (!apiKey) {
+        ctx.addIssue({ code: "custom", message: `Falta ${provider.toUpperCase()}_API_KEY para ${role}=${provider}` });
+        return undefined;
+      }
+      return { provider, model, apiKey, baseUrl };
+    };
+
+    const primary = providerSettings(env.LLM_PROVIDER, env.LLM_MODEL, "LLM_PROVIDER");
+    let fallback: ProviderSettings | undefined;
+    if (env.FALLBACK_PROVIDER) {
+      if (env.FALLBACK_MODEL) fallback = providerSettings(env.FALLBACK_PROVIDER, env.FALLBACK_MODEL, "FALLBACK_PROVIDER");
+      else ctx.addIssue({ code: "custom", message: `Falta FALLBACK_MODEL para FALLBACK_PROVIDER=${env.FALLBACK_PROVIDER}` });
     }
+    if (!primary || (env.FALLBACK_PROVIDER && !fallback)) return z.NEVER;
     return {
-      llmProvider: env.LLM_PROVIDER,
-      llmModel: env.LLM_MODEL,
-      apiKey,
-      baseUrl,
+      primary,
+      fallback,
+      llmRetries: env.LLM_RETRIES,
+      llmTimeoutMs: env.LLM_TIMEOUT * 1000,
+      structuredMaxAttempts: env.STRUCTURED_MAX_ATTEMPTS,
       appEnv: env.APP_ENV,
       promptVersion: env.PROMPT_VERSION,
       port: env.PORT,
     };
   });
 
+export type ProviderName = z.infer<typeof Provider>;
+/** Lo que necesita un cliente de SDK: con qué proveedor, qué modelo y con qué credenciales. */
+export type ProviderSettings = { provider: ProviderName; model: string; apiKey: string; baseUrl: string | undefined };
 export type Settings = z.infer<typeof EnvSchema>;
-export type ProviderName = Settings["llmProvider"];
 
 export function parseSettings(env: Record<string, string | undefined>): Settings {
   const result = EnvSchema.safeParse(env);

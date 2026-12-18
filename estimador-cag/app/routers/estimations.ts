@@ -6,7 +6,9 @@ import type { ZodError } from "zod";
 
 import { PROMPT_VERSIONS } from "../prompts/loader.ts";
 import { EstimationRequest, EstimationResponse, PromptPreview } from "../schemas.ts";
-import { errorMessage, type Estimation, type Estimator } from "../services/llm-service.ts";
+import { errorMessage } from "../log.ts";
+import type { Estimation, Estimator } from "../services/llm-service.ts";
+import { ProvidersUnavailableError } from "../services/providers.ts";
 
 const ErrorDetail = z.object({ detail: z.string() }).openapi("ErrorDetail");
 
@@ -28,7 +30,8 @@ const estimationInput = {
 };
 const llmErrors = {
   422: json(ValidationError, "La petición no cumple el esquema"),
-  502: json(ErrorDetail, "Error llamando al LLM"),
+  502: json(ErrorDetail, "El LLM falló a mitad de la respuesta, o ninguna respuesta cumplió el esquema en STRUCTURED_MAX_ATTEMPTS intentos"),
+  503: json(ErrorDetail, "Ningún proveedor del LLM (ni el principal ni el respaldo) llegó a responder"),
 };
 
 const estimateRoute = createRoute({
@@ -44,8 +47,10 @@ const estimateStreamRoute = createRoute({
   path: "/estimate/stream",
   tags: ["estimations"],
   description:
-    "Server-Sent Events: un evento `text` por fragmento (string JSON) y un evento final `done` con el mismo cuerpo que /estimate. " +
-    "Si el LLM falla a mitad, el último evento es `error` con `{detail}`.",
+    "Server-Sent Events: `partial` con el objeto a medias del intento en curso (sin validar), `retry` con " +
+    "`{attempt, max_attempts, errors}` cuando una respuesta no cumple el esquema (lo parcial anterior ya no vale) " +
+    "y un evento final `done` con el mismo cuerpo que /estimate; en un hit de caché, `done` es el único evento. " +
+    "Si el LLM falla, el último evento es `error` con `{status, detail}`: status es el código que habría dado /estimate (502 o 503).",
   request: estimationInput,
   responses: {
     200: { content: { "text/event-stream": { schema: z.string() } }, description: "Stream SSE de la estimación" },
@@ -74,9 +79,13 @@ function fastApiValidationHook(result: { success: true } | { success: false; err
 }
 
 export function estimationsRouter({ estimator }: { estimator: Estimator }) {
-  const llmError = (error: unknown) => ({ detail: `Error llamando al LLM: ${errorMessage(error)}` });
+  // 503: ningún proveedor llegó a responder (el servicio no está). 502: respondió, pero falló a mitad o no validó.
+  const llmError = (error: unknown) =>
+    error instanceof ProvidersUnavailableError
+      ? ({ status: 503, detail: error.message } as const)
+      : ({ status: 502, detail: `Error llamando al LLM: ${errorMessage(error)}` } as const);
 
-  const toResponse = ({ text, promptVersion }: Estimation): EstimationResponse => ({ text, prompt_version: promptVersion });
+  const toResponse = ({ result, promptVersion, cached }: Estimation): EstimationResponse => ({ result, prompt_version: promptVersion, cached });
 
   const router = new OpenAPIHono({ defaultHook: fastApiValidationHook });
   // El validador de Hono lanza un 400 con el JSON malformado; FastAPI responde 422 json_invalid.
@@ -92,7 +101,8 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
       try {
         return c.json(toResponse(await estimator.generateEstimation(c.req.valid("json"), c.req.valid("query").prompt_version)), 200);
       } catch (error) {
-        return c.json(llmError(error), 502);
+        const { status, detail } = llmError(error);
+        return c.json({ detail }, status);
       }
     })
     .openapi(estimateStreamRoute, (c) => {
@@ -102,8 +112,11 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
         try {
           for await (const item of estimator.streamEstimation(request, version)) {
             if (stream.aborted) break; // cierra el generador y, con él, la llamada al proveedor
-            if (item.kind === "text") await stream.writeSSE({ event: "text", data: JSON.stringify(item.text) });
-            else await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
+            if (item.kind === "partial") await stream.writeSSE({ event: "partial", data: JSON.stringify(item.value) });
+            else if (item.kind === "retry") {
+              const { attempt, maxAttempts, errors } = item;
+              await stream.writeSSE({ event: "retry", data: JSON.stringify({ attempt, max_attempts: maxAttempts, errors }) });
+            } else await stream.writeSSE({ event: "done", data: JSON.stringify(toResponse(item.estimation)) });
           }
         } catch (error) {
           await stream.writeSSE({ event: "error", data: JSON.stringify(llmError(error)) });

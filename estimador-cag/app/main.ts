@@ -15,7 +15,7 @@ const CLIENT_TS = new URL("static/client.ts", import.meta.url);
 export function createApp({ settings, estimator }: { settings: Settings; estimator: Estimator }) {
   const app = new OpenAPIHono();
   app.route(API_PREFIX, estimationsRouter({ estimator }));
-  app.get("/health", (c) => c.json({ status: "ok", environment: settings.appEnv, provider: settings.llmProvider }));
+  app.get("/health", (c) => c.json({ status: "ok", environment: settings.appEnv, provider: settings.primary.provider }));
   app.get("/", async (c) => c.html(await readFile(INDEX_HTML, "utf8")));
   // El navegador no ejecuta TypeScript: se le quitan los tipos, sin paso de build. Se relee en cada petición, como index.html.
   // ponytail: stripTypeScriptTypes es experimental en Node 26 (avisa una vez por stderr); pasar a esbuild si hace falta bundling.
