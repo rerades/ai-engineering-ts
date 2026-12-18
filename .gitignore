@@ -1,2 +1,5 @@
 .env
 node_modules/
+
+# Estado local de autoharness (no se versiona)
+**/.claude/autoharness/
