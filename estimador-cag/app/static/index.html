@@ -17,6 +17,8 @@
     dl div { margin: .4rem 0; }
     dt { color: #666; font-size: .8rem; }
     dd { margin: 0; overflow-wrap: anywhere; }
+    #anchors { margin: 0; padding-left: 1.1rem; font-size: .9rem; }
+    #summary { font-size: .9rem; white-space: pre-wrap; }
     #history { font-size: 1.15rem; font-weight: 500; }
     #metrics { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
     .metric { display: flex; flex-direction: column; }
@@ -46,8 +48,14 @@
     <p class="caption">project_metadata: los hechos que otro LLM extrae de cada turno. No caducan y van en el system de cada llamada.</p>
     <dl id="memory"></dl>
     <h3>Historial</h3>
-    <p class="caption">Turnos que verá el modelo en el siguiente. Al llegar al máximo se olvidan los más antiguos; la memoria no.</p>
+    <p class="caption">Turnos que verá el modelo en el siguiente, literales. Al llegar al máximo salen los más antiguos: los anclados siguen literales y los demás pasan al resumen.</p>
     <p id="history">—</p>
+    <h3>Turnos anclados</h3>
+    <p class="caption">Compromisos firmes (NDA, presupuesto o alcance cerrados, normativa, fecha inamovible) que ya salieron de la ventana. Nunca se resumen.</p>
+    <ul id="anchors"><li>—</li></ul>
+    <h3>Resumen</h3>
+    <p class="caption">Otro LLM integra aquí los demás turnos que salen. Va en el system, junto a la memoria.</p>
+    <p id="summary">—</p>
     <hr>
     <h3>Última llamada</h3>
     <div id="metrics"><p class="caption">Aún no hay llamadas en esta conversación.</p></div>

@@ -6,6 +6,7 @@
  */
 
 import type { SessionState } from "../routers/sessions.ts";
+import type { AnchorRule } from "../sessions.ts";
 import type { CacheKind, DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
 
 // 422: lista de campos; 400 (guardarraíl): {reason, message}; 404, 413, 415, 502 y 503: texto.
@@ -40,6 +41,17 @@ const CACHE_LABELS = {
   exact: ["exacta", "Respuesta de la caché exacta: esta misma petición ya se había estimado."],
   semantic: ["semántica", "Respuesta de la caché semántica: es la estimación de una petición parecida."],
 } satisfies Record<CacheKind, [label: string, notice: string]>;
+
+// Por qué se ancló un turno: el nombre de cada regla de app/sessions.ts.
+const ANCHOR_LABELS = {
+  nda: "NDA firmado",
+  signed_contract: "contrato firmado",
+  scope_frozen: "alcance cerrado",
+  budget_locked: "presupuesto cerrado",
+  compliance: "normativa",
+  deadline_hard: "fecha inamovible",
+  explicit_commitment: "compromiso explícito",
+} satisfies Record<AnchorRule, string>;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Todo el texto del modelo entra como textContent: nada de innerHTML, no hace falta sanear.
@@ -103,8 +115,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** La memoria (project_metadata) y el historial (turnos en la ventana), que son cosas distintas. */
-function renderSession({ project_metadata: metadata, turns, max_turns }: SessionState): void {
+/** La memoria (project_metadata) y el historial (ventana, resumen y anclados), que son cosas distintas. */
+function renderSession({ project_metadata: metadata, turns, max_turns, summary, anchors }: SessionState): void {
   const facts: [string, string | null][] = [
     ["Proyecto", metadata.project_name],
     ["Equipo", metadata.assumed_team_size === null ? null : `${metadata.assumed_team_size} personas`],
@@ -113,6 +125,10 @@ function renderSession({ project_metadata: metadata, turns, max_turns }: Session
   ];
   $("memory").replaceChildren(...facts.map(([label, value]) => el("div", undefined, el("dt", label), el("dd", value ?? "—"))));
   $("history").textContent = `${turns} / ${max_turns} turnos`;
+  $("summary").textContent = summary ?? "—";
+  $("anchors").replaceChildren(
+    ...(anchors.length ? anchors.map(({ rules }, index) => el("li", `Anclado ${index + 1}: ${rules.map((rule) => ANCHOR_LABELS[rule]).join(", ")}`)) : [el("li", "—")]),
+  );
 }
 
 let sessionId = "";

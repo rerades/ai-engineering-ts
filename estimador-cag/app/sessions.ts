@@ -75,7 +75,9 @@ const ANCHOR_RULES = {
     /\bnos\s+(?:hemos\s+)?comprometi(?:mos|do)\s+a|\b(?:el|la)\s+cliente\s+(?:ha\s+)?(?:acept(?:ó|o|ado)|aprob(?:ó|o|ado))|\b(?:we|the\s+(?:client|customer))\s+(?:have\s+|has\s+)?(?:agreed|committed)\s+to\b|\bcontractually\s+(?:bound|required|obliged)/giu,
 } satisfies Record<string, RegExp>;
 
-export type AnchorRule = keyof typeof ANCHOR_RULES;
+type AnchorRuleName = keyof typeof ANCHOR_RULES;
+export const AnchorRule = z.enum(Object.keys(ANCHOR_RULES) as [AnchorRuleName, ...AnchorRuleName[]]).openapi("AnchorRule");
+export type AnchorRule = z.infer<typeof AnchorRule>;
 
 const NEGATIONS = new Set(["no", "sin", "ni", "nunca", "jamás", "not", "never", "without"]);
 

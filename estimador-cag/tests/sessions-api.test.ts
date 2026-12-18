@@ -95,7 +95,7 @@ test("dos turnos enlazados: project_metadata crece tras cada uno y el segundo sy
     ),
   );
   const id = await createSession(app);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6 });
+  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6, summary: null, anchors: [] });
 
   const first = await turn(app, id, "Proyecto Faro: una app en React Native con Firebase para reservar amarres");
   assert.equal(first.status, 200);
@@ -202,6 +202,8 @@ test("un turno anclado sale de la ventana y sigue literal; los demás se resumen
     calls.map(({ system }) => SUMMARY_BLOCK.exec(system)?.[1]?.trim()),
     ["", "", "", "T1", "T1", "T1 T3", "T1 T3 T4", "T1 T3 T4 T5"],
   );
+  const { turns, summary, anchors } = await state(app, id);
+  assert.deepEqual({ turns, summary, anchors }, { turns: 2, summary: "T1 T3 T4 T5 T6", anchors: [{ rules: ["nda", "budget_locked"] }] });
 });
 
 test("si el resumidor falla, el turno responde igual, el resumen anterior se queda y el detalle de esos turnos se pierde", async () => {
@@ -223,7 +225,7 @@ test("si el extractor de metadatos falla, el turno responde igual y project_meta
   const id = await createSession(app);
   const response = await turn(app, id, "Proyecto Faro: una app para reservar amarres");
   assert.equal(response.status, 200);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6 });
+  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6, summary: null, anchors: [] });
 });
 
 test("una sesión que no existe es un 404, también al estimar", async () => {
@@ -288,6 +290,8 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
     project_metadata: { ...EMPTY_METADATA, project_name: "Club náutico" },
     turns: 1,
     max_turns: 6,
+    summary: null,
+    anchors: [],
   });
 
   // El segundo turno ya depende de la conversación: aunque repita el texto, va al modelo.
