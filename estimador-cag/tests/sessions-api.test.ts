@@ -240,6 +240,24 @@ test("una sesión que no existe es un 404, también al estimar", async () => {
   assert.equal(typeof (await response.json()).detail, "string");
 });
 
+test("un <input type=file> sin nada elegido manda una parte vacía con filename=\"\": no es un adjunto", async () => {
+  const { app, estimations } = makeApp(fakeLLM());
+  // Así lo manda el navegador; FormData de Node quita el filename vacío y no sirve para reproducirlo.
+  const BOUNDARY = "----WebKitFormBoundary7MA4YWxkTrZu0gW";
+  const part = (name: string, value: string, extra = "") => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"${extra}\r\n\r\n${value}\r\n`;
+  const fields = Object.entries({ transcript: "Una app para reservar amarres en un club náutico", ...FORM }).map(([name, value]) => part(name, value));
+  const empty = part("attachments", "", '; filename=""\r\nContent-Type: application/octet-stream');
+
+  const response = await app.request(`/api/v1/sessions/${await createSession(app)}/estimate`, {
+    method: "POST",
+    headers: { "content-type": `multipart/form-data; boundary=${BOUNDARY}` },
+    body: new TextEncoder().encode([...fields, empty, `--${BOUNDARY}--\r\n`].join("")),
+  });
+
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.ok(!lastUser(estimations()[0]!).includes("--- attachment"));
+});
+
 test("adjuntos: otra extensión es 415, uno ilegible es 422 que lo señala, y ninguno llega al modelo", async () => {
   const provider = fakeLLM();
   const { app } = makeApp(provider);

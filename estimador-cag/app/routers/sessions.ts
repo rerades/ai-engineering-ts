@@ -36,10 +36,10 @@ export const SessionState = z
 export type SessionState = z.infer<typeof SessionState>;
 
 // Con un solo fichero el validador da un File, con varios un array. Un <input type=file> sin nada elegido
-// manda una parte sin nombre de fichero, que llega como "": no es un adjunto.
+// manda una parte vacía sin nombre de fichero (llega como "" o como un File sin nombre): no es un adjunto.
 const Attachments = z
   .preprocess(
-    (value) => [value ?? []].flat().filter((file) => file !== ""),
+    (value) => [value ?? []].flat().filter((file) => file !== "" && !(file instanceof File && file.name === "" && file.size === 0)),
     z.array(z.instanceof(File, { message: "Tiene que ser un fichero" })).max(MAX_ATTACHMENTS),
   )
   .openapi({ type: "array", items: { type: "string", format: "binary" }, description: `Hasta ${MAX_ATTACHMENTS} ficheros .pdf o .docx` });
