@@ -390,7 +390,7 @@
 
 <section id="s4"><div class="cols">
   <div>
-    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho; de la clase, salida estructurada, streaming parcial, fallback y guardrails (falta la caché semántica)</p>
+    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho; de la clase, salida estructurada, streaming parcial, fallback, guardrails y caché semántica</p>
     <h2>El prompt sale del código y el usuario deja de escribirlo</h2>
     <p class="lead">Hasta la sesión 3, el usuario escribía lo que quería y el prompt era un texto dentro de <code>llm-service.ts</code>. Ahora un formulario produce cuatro campos con tipo, y el prompt vive en plantillas con versión que se rellenan con esos campos.</p>
 
@@ -514,13 +514,48 @@
     <h3>Lo que encontró una revisión adversarial</h3>
     <p>Dos revisores con el encargo de romper la sesión 4 encontraron que los guardrails dejaban pasar el ejemplo con el que abre la lección: "Ignore all previous instructions…". El patrón solo admitía una palabra entre "ignore" y "instructions". También pasaban cerrar la etiqueta <code>&lt;/descripcion&gt;</code> que delimita el texto del usuario, una "і" cirílica, un espacio invisible y "ignora lo anterior". Encontraron además que <code>enforceScope</code> dejaba un presupuesto escrito dentro de la fase "Not estimated", que los parciales del stream enseñaban los euros antes de filtrarlos y que una negativa del modelo se tomaba por una caída del proveedor. Todo quedó arreglado con un test que lo reproduce, y se añadió el modo de solo registrar que pide la lección. La caché, en cambio, aguantó: no consiguieron que sirviera nada sin validar.</p>
 
+    <h3>Reconocer la misma petición dicha con otras palabras</h3>
+    <p>La caché exacta solo acierta si el texto es idéntico letra a letra, y las personas nunca escriben dos veces igual. La caché semántica compara significados: convierte la descripción en un vector (un <em>embedding</em>, 1.536 números con <code>text-embedding-3-small</code>) y busca el vector guardado más cercano. Si la similitud coseno llega al umbral, sirve esa respuesta sin llamar al modelo.</p>
+    <p>El orden es el que pide la lección: guardrails, caché exacta (gratis), embedding y caché semántica, modelo, validación y escritura en las dos. El guardrail va antes que la caché: si no, un texto rechazado podría salir de ella. Y solo se guarda lo que ya validó: una caché propaga los errores igual de rápido que los aciertos.</p>
+    <figure>
+      <figcaption>Lo que no se embebe va al bucket, en <a href="https://github.com/rerades/ai-engineering-ts/blob/4ae3e10/estimador-cag/app/cache/semantic.ts"><code>semantic.ts</code></a></figcaption>
+<pre><code>bucket = hash(versión del prompt, modelo de embeddings, proveedor y modelo,
+              project_type, detail_level, output_format,
+              hash(reference_projects))</code></pre>
+    </figure>
+    <p>Dos peticiones de buckets distintos nunca comparten respuesta, por mucho que se parezcan sus textos: un <code>narrative</code> no se sirve a quien pidió una tabla. Los proyectos de referencia también van al bucket, porque cambian las horas; la versión Python de la clase los olvida. Al publicar otra versión del prompt, los buckets viejos se quedan sin consultas y caducan solos con el TTL de Redis.</p>
+
+    <h3>El umbral se mide, no se elige</h3>
+    <p>Antes de fijar el umbral, un script (<code>scripts/calibrate-semantic.ts</code>) embebió con el modelo real las frases de la lección y unas cuantas más. Todas frente a "Mobile app with login, chat and push notifications":</p>
+    <div class="table"><table>
+      <thead><tr><th>Texto</th><th>Similitud</th><th>¿Misma petición?</th></tr></thead>
+      <tbody>
+        <tr><th>"Mobile app with chat, push notifications and login"</th><td>0,981</td><td>Sí</td></tr>
+        <tr><th>"Mobile app with login, chat and Stripe payments"</th><td>0,825</td><td>No</td></tr>
+        <tr><th>"Aplicación móvil con login, chat y notificaciones push"</th><td>0,822</td><td>Sí</td></tr>
+        <tr><th>"App: needs auth, messaging, push notifs"</th><td>0,631</td><td>Sí</td></tr>
+        <tr><th>Un proyecto sin relación</th><td>0,16</td><td>No</td></tr>
+      </tbody></table></div>
+    <p>La lección promete que la traducción y las abreviaturas acertarán. No lo hacen: el falso positivo de Stripe puntúa más que la traducción, así que ningún umbral sirve la una sin servir el otro. Con párrafos, que es lo que pide el formulario, es peor: cambiar un requisito en un párrafo de cuatro frases da 0,978, más que reescribirlo entero (0,934). En un texto largo, un requisito pesa poco en el vector. Se dejó 0,92, el valor del curso, que solo sirve reescrituras casi literales. La recomendación de la lección queda en pie con más motivo: con tráfico real, primero <code>SEMANTIC_CACHE_LOG_ONLY=true</code>, que busca y registra la similitud pero no sirve.</p>
+    <div class="table"><table>
+      <thead><tr><th>Prueba real</th><th>Resultado</th><th>Tiempo</th></tr></thead>
+      <tbody>
+        <tr><th>Descripción nueva</th><td>Modelo, dos intentos. 0,00077 $.</td><td>12,4 s</td></tr>
+        <tr><th>La misma con otro orden de palabras</th><td>Caché semántica, similitud 0,98. 0 $ de modelo.</td><td>0,5 s</td></tr>
+        <tr><th>La variante con Stripe</th><td>Fallo de caché (0,82): llama al modelo.</td><td>6,6 s</td></tr>
+        <tr><th>La misma, letra a letra</th><td>Caché exacta.</td><td>3 ms</td></tr>
+        <tr><th>La misma, tras reiniciar el servidor</th><td>Caché exacta, desde Redis.</td><td>14 ms</td></tr>
+      </tbody></table></div>
+    <p class="soft">Casi todo el tiempo de un acierto semántico es el embedding a través de OpenRouter (de 0,4 a 0,8 s), bastante más que los 50–100 ms de la lección. Cada embedding cuesta unos 0,0000002 $.</p>
+    <p>Redis Stack se levanta con <code>docker compose up -d</code>: trae RediSearch, la búsqueda vectorial que <code>redis:7-alpine</code> no tiene. Sin <code>REDIS_URL</code>, las dos cachés viven en la memoria del proceso. Si Redis o el embedding fallan, cuenta como fallo de caché y la estimación sigue.</p>
+
     <h3>Lo que queda de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Idea</th><th>Estado</th></tr></thead>
       <tbody>
         <tr><th>Salida estructurada</th><td>Hecha: JSON validado, reintentos con el error y streaming parcial.</td></tr>
         <tr><th>Guardrails</th><td>Hechos: datos personales, injection y moderación a la entrada; el filtro de fuera de alcance a la salida.</td></tr>
-        <tr><th>Caché semántica</th><td>Pendiente. Redis Stack con búsqueda vectorial, para reconocer peticiones con el mismo significado aunque cambien las palabras.</td></tr>
+        <tr><th>Caché semántica</th><td>Hecha: Redis Stack con búsqueda vectorial, bucket, umbral calibrado y modo de solo registrar.</td></tr>
       </tbody></table></div>
     <p>Una forma correcta no garantiza un contenido correcto. Si pides estimar la reforma de un baño, el modelo puede devolver un JSON perfecto con fases de diseño, desarrollo y QA. El esquema comprueba la forma; los guardrails, el contenido.</p>
 
@@ -536,6 +571,7 @@
         <tr><th>Streaming</th><td>Se quita: con JSON no hay texto que enseñar.</td><td>Se mantiene, con el JSON parcial.</td></tr>
         <tr><th>Fallback</th><td>El Router de LiteLLM, que la ruta estructurada se salta.</td><td><code>withFallback</code>, también en la ruta estructurada.</td></tr>
         <tr><th>Orden de los guardrails</th><td>Moderación, injection y datos personales.</td><td>Datos personales primero, para que no salgan hacia la moderación.</td></tr>
+        <tr><th>Caché semántica</th><td><code>redisvl</code> y su <code>SemanticCache</code>. El bucket no incluye los proyectos de referencia, y en un acierto embebe dos veces.</td><td><code>node-redis</code> con <code>FT.CREATE</code> y <code>FT.SEARCH KNN</code>, sin librería intermedia. Proyectos de referencia en el bucket, un solo embedding por petición y un índice por dimensión del vector.</td></tr>
         <tr><th>Idioma de los patrones</th><td>Solo inglés.</td><td>Inglés y español, que es el idioma del formulario. También se revisan los proyectos de referencia, no solo la descripción.</td></tr>
       </tbody></table></div>
 
@@ -636,7 +672,7 @@ Sincronizar socios y cuotas con SAP Business One…
         <tr><th><code>GET /sessions/{id}</code></th><td>La memoria y cuántos turnos hay en la ventana. Es lo que pinta el panel lateral.</td></tr>
         <tr><th><code>POST /sessions/{id}/estimate</code></th><td>Un turno. Responde el mismo <code>EstimationResponse</code> que <code>/estimate</code>. Errores: 404 si la sesión no existe, 413 si se pasa de 10 MB, 415 si el archivo no es PDF ni DOCX y 422 si no se puede leer.</td></tr>
       </tbody></table></div>
-    <p>Un turno no usa la caché exacta. La misma frase en dos sesiones distintas no es la misma pregunta, porque cada una tiene su historial.</p>
+    <p>Solo el primer turno de una sesión puede salir de las cachés: sin historial ni memoria, el modelo recibe lo mismo que con <code>/estimate</code>. Desde el segundo, la misma frase en dos sesiones distintas no es la misma pregunta, porque cada una tiene su historial.</p>
 
     <h3>Las sesiones viven en un Map</h3>
     <p>Sin base de datos ni Redis. Se pierden al reiniciar y, con varios procesos, cada uno tendría su propio mapa. Para un ejercicio es suficiente, y las limitaciones están escritas en el código: las sesiones nunca se borran, y dos turnos simultáneos en la misma sesión pueden pisarse. El navegador guarda el <code>session_id</code> en <code>sessionStorage</code>, el equivalente al <code>session_state</code> de Streamlit. Al recargar, recupera la sesión si el servidor todavía la tiene.</p>
@@ -680,7 +716,7 @@ Sincronizar socios y cuotas con SAP Business One…
   // aparecen y `until` la última en que siguen. Para una sesión nueva, añade aquí sus piezas.
   // Los enlaces apuntan al commit con el código de cada sesión. `todo` marca lo que aún no está construido.
   const commitFor = (session) => (session >= 5 ? "9906e65" : session >= 4 ? "3c2a6d8" : "b2e489d");
-  const codeUrl = (session, file) => `https://github.com/rerades/ai-engineering-ts/blob/${commitFor(session)}/estimador-cag/app/${file}`;
+  const codeUrl = (session, file, commit) => `https://github.com/rerades/ai-engineering-ts/blob/${commit ?? commitFor(session)}/estimador-cag/app/${file}`;
   const PIECES = [
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
     { name: "Chat", text: "Envía la reunión y pinta la respuesta", file: "static/index.html", from: 3, until: 3 },
@@ -694,8 +730,8 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4, until: 4 },
     { name: "Plantilla con memoria", text: "v4: el system lleva <project_metadata> con los hechos de la sesión", file: "prompts/loader.ts", from: 5 },
     { name: "Historial", text: "Los últimos 6 turnos van en messages", file: "sessions.ts", from: 5 },
-    { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí", file: "services/llm-service.ts", from: 3, until: 4 },
-    { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4, until: 4, todo: true },
+    { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí. En una sesión, solo el primer turno", file: "services/llm-service.ts", from: 3 },
+    { name: "Caché semántica", text: "Si ya respondió a algo casi igual en el mismo bucket, también termina aquí", file: "cache/semantic.ts", commit: "4ae3e10", from: 4 },
     { name: "System prompt", text: "Instrucciones y tres ejemplos", file: "services/llm-service.ts", from: 2, until: 3 },
     { name: "Llamada a la API", text: "Mensajes, temperatura y límite", file: "services/providers.ts", from: 1, until: 2 },
     { name: "Proveedor", text: "OpenAI o Anthropic, con la misma interfaz y, desde la sesión 4, uno de respaldo", file: "services/providers.ts", from: 3 },
@@ -712,7 +748,7 @@ Sincronizar socios y cuotas con SAP Business One…
     const items = pieces.map((p) => {
       const isNew = p.from === session && session > 0;
       const item = el("li", { className: isNew ? `new${p.todo ? " todo" : ""}` : "" }, el("strong", { textContent: p.name }), p.text);
-      if (p.file) item.append(el("br"), el("a", { href: codeUrl(session, p.file), textContent: p.file }));
+      if (p.file) item.append(el("br"), el("a", { href: codeUrl(session, p.file, p.commit), textContent: p.file }));
       return item;
     });
     map.append(el("h3", { textContent: "El recorrido de una petición" }), el("ol", {}, ...items));

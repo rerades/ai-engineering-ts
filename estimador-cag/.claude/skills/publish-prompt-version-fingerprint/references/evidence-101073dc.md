@@ -1,0 +1,1 @@
+44:const fingerprint = (version: string) => ... printf console.log FP_V3 fingerprint(v3) ... FP_V3 9e8a608822571653b88c7e6a9baa718f8b8e6950f3412fa9e197fd2430bc7e43

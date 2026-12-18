@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+
+import { appendAttachments } from "../attachments.ts";
+import type { SemanticCache } from "../cache/semantic.ts";
+import { MemoryStore, type Store } from "../cache/store.ts";
 import type { Settings } from "../config.ts";
 import { checkInput, type Moderate } from "../guardrails/input.ts";
 import { enforceScope } from "../guardrails/output.ts";
@@ -27,8 +32,11 @@ export type EstimationStreamItem =
   | { readonly kind: "retry"; readonly attempt: number; readonly maxAttempts: number; readonly errors: string[] }
   | { readonly kind: "done"; readonly estimation: Estimation };
 
-/** Un turno de una sesión: el formulario con la transcripción (y el texto de los adjuntos ya añadido) como descripción. */
-export type SessionTurn = Omit<EstimationRequest, "description" | "reference_projects"> & { readonly transcript: string };
+/** Un turno de una sesión: el formulario, la transcripción y el texto de los adjuntos, que se añade a ella. */
+export type SessionTurn = Omit<EstimationRequest, "description" | "reference_projects"> & {
+  readonly transcript: string;
+  readonly attachments: readonly { readonly filename: string; readonly text: string }[];
+};
 
 /** `version` elige la carpeta de app/prompts/estimation/; sin ella se usa PROMPT_VERSION. */
 export type Estimator = {
@@ -49,10 +57,28 @@ export type Estimator = {
   /**
    * Un turno de una sesión, con el prompt SESSION_PROMPT_VERSION: guardarraíles de entrada, estimación con el
    * historial y los metadatos, y después un segundo LLM que actualiza project_metadata. Añade el turno al
-   * historial y cambia los metadatos de la sesión. Sin caché: la respuesta depende de la conversación.
+   * historial y cambia los metadatos de la sesión. Solo el primer turno usa las cachés: los demás dependen
+   * de la conversación.
    */
   estimateTurn(session: Session, turn: SessionTurn): Promise<Estimation>;
 };
+
+/**
+ * Lo que la caché semántica necesita de la petición: el texto que se embebe, los selects y lo que cambia la
+ * respuesta sin embeberse (proyectos de referencia o adjuntos), que entra en el bucket por hash.
+ */
+type CacheQuery = {
+  readonly text: string;
+  readonly form: Pick<EstimationRequest, "project_type" | "detail_level" | "output_format">;
+  readonly extra: unknown;
+};
+
+/** Si una caché acierta, su resultado; si no, cómo guardar en las dos la respuesta nueva, ya validada. */
+type CacheLookup =
+  | { readonly hit: { readonly result: EstimationResult; readonly kind: CacheKind } }
+  | { readonly hit: null; save(result: EstimationResult): Promise<void> };
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 async function finalValue<T>(events: AsyncGenerator<StructuredEvent<T>>): Promise<T> {
   for await (const event of events) if (event.kind === "result") return event.value;
@@ -74,24 +100,22 @@ export function createEstimator({
   settings,
   provider,
   moderate,
+  store = new MemoryStore(),
+  semanticCache,
 }: {
   settings: Settings;
   provider: Provider;
   /** Sin ella no se modera (no hay OPENAI_MODERATION_API_KEY). */
   moderate?: Moderate;
+  /** Donde vive la caché exacta. Sin REDIS_URL, la memoria del proceso. */
+  store?: Store;
+  /** Sin ella no hay caché semántica (no hay OPENAI_API_KEY para los embeddings). */
+  semanticCache?: SemanticCache;
 }): Estimator {
   if (!PROMPT_VERSIONS.includes(settings.promptVersion)) {
     throw new Error(`PROMPT_VERSION=${settings.promptVersion} no existe; versiones: ${PROMPT_VERSIONS.join(", ")}`);
   }
   const renderPrompt = (request: EstimationRequest, version = settings.promptVersion) => renderEstimationPrompt(request, version);
-
-  // Caché exact-match: [proveedor, modelo, system, user] del principal serializado -> resultado validado. El
-  // prompt renderizado ya contiene la versión y los cuatro campos del formulario. Una respuesta del respaldo
-  // se guarda con la misma clave: es la respuesta a esta petición, la sirva quien la sirva.
-  // ponytail: en memoria y sin límite, una por proceso; pasar a LRU con tamaño o a Redis si crece o hay que compartirla.
-  const cache = new Map<string, EstimationResult>();
-
-  const cacheKey = ({ system, user }: RenderedPrompt) => JSON.stringify([settings.primary.provider, settings.primary.model, system, user]);
 
   const elapsedMs = (started: number) => Math.round(performance.now() - started);
 
@@ -129,17 +153,73 @@ export function createEstimator({
     }
   }
 
-  async function* streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem> {
+  /** Lo que hay en una caché, si sigue cumpliendo el esquema; una entrada rota (o de otro esquema) es un fallo. */
+  function parseCached(raw: string | null, kind: CacheKind): EstimationResult | null {
+    if (raw === null) return null;
+    try {
+      return EstimationResult.parse(JSON.parse(raw));
+    } catch (error) {
+      log("warning", "cache_entry_invalid", { cache: kind, error: errorMessage(error) });
+      return null;
+    }
+  }
+
+  /**
+   * Las dos cachés, en orden: la exacta (sin coste) y, si falla, la semántica (un embedding). Va después de los
+   * guardarraíles de entrada: un texto rechazado no puede salir de la caché. Ningún fallo de Redis ni del
+   * embedding llega a la petición: cuenta como fallo de caché.
+   */
+  async function lookupCaches(prompt: RenderedPrompt, { text, form, extra }: CacheQuery, context: Record<string, unknown>): Promise<CacheLookup> {
     const started = performance.now();
+    const { provider: llmProvider, model } = settings.primary;
+    // Exacta: [proveedor, modelo, system, user] del principal. El prompt renderizado ya lleva la versión y todo
+    // el formulario. Una respuesta del respaldo se guarda con la misma clave: es la respuesta a esta petición.
+    const key = `exact:${sha256(JSON.stringify([llmProvider, model, prompt.system, prompt.user]))}`;
+    let raw: string | null = null;
+    try {
+      raw = await store.get(key);
+    } catch (error) {
+      log("warning", "exact_cache_failed", { error: errorMessage(error) });
+    }
+    const exact = parseCached(raw, "exact");
+
+    // Semántica: solo se embebe `text`; todo lo demás que cambia la respuesta va al bucket.
+    const semantic = exact
+      ? undefined
+      : await semanticCache?.lookup(text, {
+          prompt_version: prompt.version,
+          llm: `${llmProvider}:${model}`,
+          project_type: form.project_type,
+          detail_level: form.detail_level,
+          output_format: form.output_format,
+          extra: sha256(JSON.stringify(extra ?? [])).slice(0, 16),
+        });
+    const result = exact ?? parseCached(semantic?.hit ?? null, "semantic");
+    if (result) {
+      const kind = exact ? "exact" : "semantic";
+      // cost_usd es el del LLM, que no se llamó; el embedding de la semántica queda en su propia línea.
+      log("info", "llm_call", { ...context, cost_usd: 0, latency_ms: elapsedMs(started), cache_hit: true, cache: kind });
+      return { hit: { result, kind } };
+    }
+    return {
+      hit: null,
+      async save(result) {
+        const value = JSON.stringify(result);
+        const writeExact = store.set(key, value, settings.cacheTtlSeconds).catch((error: unknown) => {
+          log("warning", "exact_cache_write_failed", { error: errorMessage(error) });
+        });
+        await Promise.all([writeExact, semantic?.save(value)]);
+      },
+    };
+  }
+
+  async function* streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem> {
     const prompt = renderPrompt(request, version);
-    const key = cacheKey(prompt);
     const context = { prompt_version: prompt.version, prompt_hash: prompt.hash };
 
-    const cached = cache.get(key);
-    if (cached) {
-      // el coste es el de esta petición, que no llamó al LLM
-      log("info", "llm_call", { ...context, cost_usd: 0, latency_ms: elapsedMs(started), cache_hit: true });
-      yield { kind: "done", estimation: { result: cached, promptVersion: prompt.version, cached: "exact" } };
+    const cache = await lookupCaches(prompt, { text: request.description, form: request, extra: request.reference_projects }, context);
+    if (cache.hit) {
+      yield { kind: "done", estimation: { result: cache.hit.result, promptVersion: prompt.version, cached: cache.hit.kind } };
       return;
     }
 
@@ -151,7 +231,7 @@ export function createEstimator({
         yield { kind: "retry", attempt: event.attempt, maxAttempts: event.maxAttempts, errors: event.errors };
       } else {
         const result = enforceScope(event.value);
-        cache.set(key, result);
+        await cache.save(result); // lo último: solo entra lo que validó y ya pasó por enforceScope
         yield { kind: "done", estimation: { result, promptVersion: prompt.version, cached: null } };
       }
     }
@@ -188,9 +268,10 @@ export function createEstimator({
 
     // ponytail: dos turnos a la vez en la misma sesión leen el mismo historial y se pisan al guardar; el cliente
     // no deja enviar otro hasta que llega la respuesta. Serializar por sesión si hay otros clientes.
-    async estimateTurn(session, { transcript, ...form }) {
-      await checkInput(transcript, moderate, settings.guardrailsLogOnly); // los adjuntos también acaban en el prompt
-      const prompt = renderEstimationPrompt({ ...form, description: transcript }, SESSION_PROMPT_VERSION, session.metadata);
+    async estimateTurn(session, { transcript, attachments, ...form }) {
+      const description = appendAttachments(transcript, attachments);
+      await checkInput(description, moderate, settings.guardrailsLogOnly); // los adjuntos también acaban en el prompt
+      const prompt = renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata);
       const context = {
         session_id: session.id,
         prompt_version: prompt.version,
@@ -198,11 +279,26 @@ export function createEstimator({
         history_turns: session.history.turns.length,
         metadata_empty: isEmpty(session.metadata),
       };
-      const chat = session.history.toChatPrompt(prompt.system, prompt.user);
-      const result = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)));
+      // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
+      // que la respuesta solo depende del formulario y puede salir de las cachés. Con v4 en el bucket no se
+      // mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos van al bucket, como los proyectos
+      // de referencia. Desde el segundo turno la respuesta depende de la conversación: sin caché.
+      const firstTurn = session.history.turns.length === 0 && isEmpty(session.metadata);
+      const cache = firstTurn ? await lookupCaches(prompt, { text: transcript, form, extra: attachments }, context) : undefined;
+
+      let result: EstimationResult;
+      let cached: CacheKind | null = null;
+      if (cache?.hit) {
+        ({ result, kind: cached } = cache.hit);
+      } else {
+        const chat = session.history.toChatPrompt(prompt.system, prompt.user);
+        result = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)));
+        await cache?.save(result);
+      }
+      // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
       session.history.append({ user: prompt.user, assistant: JSON.stringify(result) });
-      session.metadata = await updateMetadata(session, transcript, result);
-      return { result, promptVersion: prompt.version, cached: null };
+      session.metadata = await updateMetadata(session, description, result);
+      return { result, promptVersion: prompt.version, cached };
     },
 
     async generateEstimation(request, version) {

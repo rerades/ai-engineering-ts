@@ -24,7 +24,9 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/attachments.ts` | Texto de los adjuntos `.pdf` (unpdf) y `.docx` (mammoth), y cómo se añade a la transcripción |
 | `app/guardrails/input.ts` | `checkInput`: rechaza datos personales, instrucciones para el modelo y lo que marque la moderación de OpenAI |
 | `app/guardrails/output.ts` | `enforceScope`: una respuesta fuera de alcance se queda sin fases ni importes |
-| `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match del resultado validado y una línea de log JSON por intento. `estimateTurn`: un turno de una sesión con sus dos llamadas al LLM |
+| `app/services/llm-service.ts` | El orden del pipeline: guardarraíles, caché exacta, caché semántica, LLM, `enforceScope` y escritura en las dos cachés. Una línea de log JSON por intento. `estimateTurn`: un turno de una sesión con sus dos llamadas al LLM |
+| `app/cache/store.ts` | `Store`: dónde viven las dos cachés. `MemoryStore` (un Map por proceso) y `connectRedisStore` (Redis Stack: `GET`/`SET EX` y `FT.SEARCH KNN`) |
+| `app/cache/semantic.ts` | La caché semántica: bucket, umbral y log-only sobre un `Store`, y los embeddings con el SDK de OpenAI |
 | `app/services/structured.ts` | `streamStructured`: emite el objeto parcial mientras llega, valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream(prompt, esquema)`), salida estructurada nativa de cada uno, reintentos del SDK y `withFallback` al proveedor de respaldo |
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
@@ -32,6 +34,8 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/prompts/metadata_extraction/v1/` | El prompt del extractor de `project_metadata` |
 | `app/static/index.html` | La conversación, la memoria del proyecto, los turnos del historial y métricas de la última llamada |
 | `app/static/client.ts` | Lógica de la conversación, tipada con el contrato del servicio. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
+| `scripts/calibrate-semantic.ts` | Matriz de similitud de unas descripciones con el modelo de embeddings real, para elegir `SEMANTIC_CACHE_THRESHOLD` |
+| `docker-compose.yml` | Solo Redis Stack, para las cachés. La app se arranca fuera |
 | `tests/` | `node:test`. `tests/prompts/` prueba las plantillas (genéricas y una por versión); `tests/golden/` es el contrato de la versión Python; `tests/fixtures/` tiene un PDF y un DOCX mínimos, generados con `node scripts/make-fixtures.ts` |
 
 ## Puesta en marcha
@@ -41,13 +45,14 @@ Necesita Node 26, que ejecuta los `.ts` directamente, así que no hay paso de bu
 ```bash
 pnpm install
 cp .env.example .env    # pon tu clave de OpenRouter en OPENAI_API_KEY
+docker compose up -d    # opcional: Redis Stack para las cachés, con REDIS_URL=redis://localhost:6379 en .env
 pnpm dev                # http://localhost:8000, se reinicia al guardar cualquier fichero de app/, plantillas incluidas
-pnpm test               # todos los tests, en menos de un segundo y sin llamar a ningún LLM
+pnpm test               # todos los tests, en un par de segundos y sin llamar a ningún LLM
 ```
 
 Sin recarga: `pnpm start`. Otro puerto: `PORT=8001 pnpm start`. Solo los tests de plantillas: `node --test 'tests/prompts/*.test.ts'`.
 
-`.env` admite las mismas variables que la versión Python, más `PORT`, `PROMPT_VERSION` y las del [fallback](#fallback). Las variables de entorno ya definidas tienen prioridad sobre `.env`.
+`.env` admite las mismas variables que la versión Python, más `PORT`, `PROMPT_VERSION`, las del [fallback](#fallback) y las de la [caché](#caché-y-logs). Las variables de entorno ya definidas tienen prioridad sobre `.env`.
 
 | Proveedor | `.env` |
 |---|---|
@@ -88,7 +93,7 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `output_format` | `phases_table`, `line_items`, `narrative` |
 | `reference_projects` | Opcional (o `null`), hasta 5 `{ name, summary, hours }`: proyectos parecidos ya hechos, para calibrar las horas |
 
-`POST /api/v1/estimate` devuelve `{"result": {…}, "prompt_version": "v3", "cached": null}`. `result` es un `EstimationResult` (ver [Salida estructurada](#salida-estructurada)) y `cached` dice de qué caché salió: `null` (del LLM) o `"exact"`. Modelo, tokens y coste quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, o ninguna respuesta cumple el esquema en `STRUCTURED_MAX_ATTEMPTS` intentos, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI. Si un guardarraíl la rechaza, 400 con `{"detail": {"reason": "pii" | "prompt_injection" | "moderation", "message": "…"}}`; `/estimate/stream` también responde ese 400, antes de abrir el SSE.
+`POST /api/v1/estimate` devuelve `{"result": {…}, "prompt_version": "v3", "cached": null}`. `result` es un `EstimationResult` (ver [Salida estructurada](#salida-estructurada)) y `cached` dice de qué caché salió: `null` (del LLM), `"exact"` o `"semantic"`. Modelo, tokens y coste quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, o ninguna respuesta cumple el esquema en `STRUCTURED_MAX_ATTEMPTS` intentos, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI. Si un guardarraíl la rechaza, 400 con `{"detail": {"reason": "pii" | "prompt_injection" | "moderation", "message": "…"}}`; `/estimate/stream` también responde ese 400, antes de abrir el SSE.
 
 `POST /api/v1/estimate/stream` recibe el mismo cuerpo y responde con Server-Sent Events:
 
@@ -120,11 +125,11 @@ curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata
 |---|---|
 | `POST /api/v1/sessions` | 201 `{"session_id": "…"}`: una sesión sin historial ni metadatos |
 | `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`) y `max_turns`. 404 si no existe |
-| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate` y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v4"` y `cached: null` |
+| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate` y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v4"`. `cached` solo puede no ser `null` en el primer turno |
 
 Errores del turno: 404 si la sesión no existe (las sesiones viven en memoria y se pierden al reiniciar), 400 si salta un guardarraíl (también por el texto de un adjunto), 413 si la petición pasa de `MAX_UPLOAD_MB`, 415 si un adjunto no es `.pdf` ni `.docx`, 422 si el formulario no cumple el esquema o un adjunto no se puede leer (`loc: ["body", "attachments", i]`), y 502/503 como `/estimate`. Responde JSON de una vez, sin SSE.
 
-Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, renderiza `v4` con el `project_metadata` actual, llama al modelo con ese system, los turnos de la ventana y el mensaje nuevo, aplica `enforceScope`, guarda el turno y pide a un segundo LLM los hechos nuevos. No hay caché: la misma transcripción en otra conversación es otra pregunta.
+Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, renderiza `v4` con el `project_metadata` actual, llama al modelo con ese system, los turnos de la ventana y el mensaje nuevo, aplica `enforceScope`, guarda el turno y pide a un segundo LLM los hechos nuevos. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
 
 **Historial y memoria.** El historial es lo que se dijo: los últimos `SESSION_MAX_TURNS` turnos, literales, en `messages`. La memoria (`project_metadata`) es lo que se sabe: nombre del proyecto, tamaño del equipo, tecnologías y alcance acordado, en el system de cada llamada. El historial se olvida; la memoria no.
 
@@ -196,7 +201,85 @@ Los tests de plantilla renderizan todas las combinaciones del formulario y compr
 
 ## Caché y logs
 
-Una caché exact-match en memoria por `(proveedor, modelo, system, user)` del proveedor principal (una respuesta del respaldo se guarda con la misma clave), compartida entre `/estimate` y `/estimate/stream`. Guarda el `EstimationResult` ya validado: lo que no validó no se cachea. Los dos prompts salen de la versión y de los campos del formulario, así que cambiar cualquiera es otra clave. Un hit responde con `cached: "exact"` y se ve en el log como `cache_hit: true` y `cost_usd: 0`. Se vacía al reiniciar.
+Hay dos cachés, compartidas entre `/estimate`, `/estimate/stream` y el primer turno de una sesión. Las dos guardan el `EstimationResult` ya validado y filtrado por `enforceScope`: lo que no validó no se cachea. Cada petición pasa, en orden, por:
+
+1. **Los guardarraíles de entrada.** Van antes que las cachés: un texto rechazado no puede salir de una caché.
+2. **La caché exacta.** La clave es el sha256 de `(proveedor, modelo, system, user)` del proveedor principal (una respuesta del respaldo se guarda con la misma clave). Los prompts salen de la versión y de todo el formulario, así que cambiar cualquier campo es otra clave. No cuesta nada, por eso va primero.
+3. **La caché semántica.** Embebe la descripción con `EMBEDDING_MODEL` y busca el vector más parecido de su bucket. Si la similitud coseno llega a `SEMANTIC_CACHE_THRESHOLD`, sirve esa respuesta.
+4. **El LLM**, si ninguna acierta. Al validar se escribe en las dos, con el embedding del paso 3: no se embebe dos veces.
+
+Un acierto responde `cached: "exact"` o `"semantic"` sin llamar al modelo (en el stream, un solo `done`). El formulario lo marca sobre la respuesta y en el panel lateral.
+
+**Redis.** `docker compose up -d` levanta Redis Stack (`redis/redis-stack:7.4.0-v0`, la versión del curso). Trae RediSearch, que la caché semántica necesita (`redis:7-alpine` no lo tiene), y RedisInsight en http://localhost:8001. La app sigue fuera de Docker: `REDIS_URL=redis://localhost:6379` en `.env` y `pnpm dev`. Con Redis, las cachés se comparten entre procesos y sobreviven a los reinicios. `docker compose down` conserva el volumen; `down -v` lo borra.
+
+- Sin `REDIS_URL`, las dos viven en la memoria del proceso y se pierden al reiniciar (aviso `cache_in_memory` al arrancar).
+- Con `REDIS_URL` y Redis parado, el servidor no arranca y dice por qué.
+- Si Redis se cae después, cada consulta falla en menos de 1 s y cuenta como fallo de caché: la estimación sigue y queda `redis_unavailable` en el log.
+
+**El bucket** es la parte determinista de la clave semántica: versión del prompt, modelo de embeddings, proveedor y modelo principal, los tres selects y un hash de `reference_projects` (en una sesión, de los adjuntos). Todo eso cambia la respuesta sin estar en el texto que se embebe, así que dos peticiones de buckets distintos nunca comparten entrada:
+
+- un `narrative` no sirve a quien pidió `phases_table`;
+- una estimación calibrada con unos proyectos de referencia no se sirve a quien manda otros. La versión Python de la clase no los mete en el bucket.
+
+Al publicar otra versión del prompt o cambiar de modelo, los buckets viejos se quedan sin consultas y caducan solos. En Redis el bucket es un hash hex de 16 caracteres (un TAG sin nada que escapar); el log lleva las partes legibles. Hay un índice por dimensión del vector (`estimador:semantic:d1536`): un modelo de otro tamaño crea el suyo en vez de mezclar vectores.
+
+**El umbral, 0.92, está calibrado** con `node scripts/calibrate-semantic.ts`. El script embebe con el modelo real las frases de la lección (y unas cuantas más) y escribe la matriz de similitud. Extracto con `text-embedding-3-small`, todas frente a "Mobile app with login, chat and push notifications" salvo las dos últimas:
+
+| Texto | Similitud | ¿Es la misma petición? |
+|---|---|---|
+| "Mobile app with chat, push notifications and login" | 0.981 | Sí |
+| "Mobile app with login, chat and push" | 0.975 | Sí |
+| "A mobile app with login, chat, and push notifications." | 0.917 | Sí |
+| "Mobile app with login, chat and Stripe payments" | 0.825 | **No** |
+| "Aplicación móvil con login, chat y notificaciones push" | 0.822 | Sí |
+| "Mobile, login + chat + push, standard onboarding" | 0.740 | Sí |
+| "App: needs auth, messaging, push notifs" | 0.631 | Sí |
+| Dos proyectos sin relación (pipeline de ventas, SaaS de facturación) | 0.16-0.23 | No |
+| Un párrafo (app de citas de una clínica dental) frente al mismo párrafo reescrito | 0.934 | Sí |
+| El mismo párrafo frente a él con "pago por adelantado con Stripe" en vez del recordatorio push | **0.978** | **No** |
+
+- **Las paráfrasis de la lección casi nunca aciertan.** El falso positivo de Stripe (0.825) puntúa más que la traducción al español (0.822), así que ningún umbral sirve la una sin servir el otro. Por encima de 0.83 solo quedan las reescrituras casi literales: otro orden, otra puntuación.
+- **0.92 es el valor del curso**, dentro del 0.90-0.93 que la lección pide para este estimador, y deja el falso positivo a 0.10. En el par de los párrafos hay un empate: una reescritura da 0.917 y una reescritura con Stripe da 0.918. Ante el empate gana no servir, porque una estimación equivocada cuesta más que una llamada al LLM.
+- **En descripciones largas el umbral no protege.** Cambiar un requisito en un párrafo de cuatro frases da 0.978, más que reescribirlo entero (0.934): en un texto largo, un requisito pesa poco en el vector. El formulario pide párrafos, así que ese es el caso normal. Antes de servir desde la semántica con tráfico real, déjala en `SEMANTIC_CACHE_LOG_ONLY=true` y revisa los `semantic_cache_lookup` con similitud alta, como pide la lección.
+
+**Log-only.** Con `SEMANTIC_CACHE_LOG_ONLY=true` se embebe, se busca y se registra, pero nunca se sirve: el `outcome` es `log_only` donde habría sido `hit`, y la petición va al modelo (y se cachea). Sirve para calibrar el umbral con tráfico real antes de activarla.
+
+**Sin clave de embeddings.** Los embeddings van por `OPENAI_BASE_URL` con `OPENAI_API_KEY` (OpenRouter). Sin `OPENAI_API_KEY`, por ejemplo con `LLM_PROVIDER=anthropic` y solo `ANTHROPIC_API_KEY`, no hay caché semántica: aviso `semantic_cache_disabled` al arrancar, y la exacta sigue. Si el embedding falla o tarda más de 5 s, cuenta como fallo de caché: queda en el log y la estimación sigue.
+
+**Sesiones: solo el primer turno.** Sin historial ni `project_metadata`, el modelo recibiría lo mismo que con `/estimate`: un system y un solo mensaje. La respuesta depende solo del formulario, así que el primer turno puede salir de las dos cachés.
+
+- Se embebe la transcripción; los adjuntos van al bucket por hash, como los proyectos de referencia.
+- El bucket lleva `v4`, así que nunca se mezcla con `/estimate` (`v3`).
+- Lo que sale de la caché entra al historial y pasa por el extractor de `project_metadata` como cualquier respuesta: esa llamada sí se hace.
+- Desde el segundo turno la respuesta depende de la conversación: sin caché.
+
+| Variable | Defecto | Qué hace |
+|---|---|---|
+| `REDIS_URL` | vacío | `redis://localhost:6379` con `docker compose up -d`. Vacío = cachés en la memoria del proceso |
+| `CACHE_TTL` / `SEMANTIC_CACHE_TTL` | `86400` | Segundos que vive cada entrada de la exacta y de la semántica. Un día: los proyectos no cambian en horas |
+| `EMBEDDING_MODEL` | `openai/text-embedding-3-small` | Modelo de embeddings, por `OPENAI_BASE_URL` |
+| `SEMANTIC_CACHE_THRESHOLD` | `0.92` | Similitud coseno mínima para servir una respuesta parecida |
+| `SEMANTIC_CACHE_LOG_ONLY` | `false` | `true` = busca y registra, pero no sirve |
+
+**Medido en vivo** (18 dic 2026, `gpt-4o-mini` por OpenRouter, Redis en local):
+
+| Petición | Latencia | Coste |
+|---|---|---|
+| Estimación nueva | 6,6 s (un intento) y 12,4 s (dos) | 0,0003-0,0008 $ |
+| Acierto exacto | 3-14 ms | 0 $ |
+| Acierto semántico | 0,50-0,53 s | 0,00000018 $ (el embedding) |
+| Primer turno de una sesión desde la semántica | 2,4 s | 0,00015 $ (el extractor de metadatos) |
+
+Del acierto semántico, casi todo es el embedding por OpenRouter: 386-792 ms. La lección habla de 50-100 ms contra OpenAI directo. Cada fallo de la exacta paga ese embedding, acierte o no la semántica.
+
+Cada búsqueda semántica deja una línea con el bucket y sus partes, el umbral, la similitud del vecino más cercano (null si el bucket está vacío) y el resultado: `hit`, `miss`, `log_only` o `error`. El embedding deja la suya, con su coste:
+
+```json
+{"timestamp":"2026-12-18T14:57:39.106Z","level":"info","event":"embedding","model":"openai/text-embedding-3-small","dimensions":1536,"input_tokens":9,"cost_usd":1.8e-7,"latency_ms":520}
+{"timestamp":"2026-12-18T14:57:39.111Z","level":"info","event":"semantic_cache_lookup","bucket":"f90882fb75c637b6","prompt_version":"v3","llm":"openai:openai/gpt-4o-mini","project_type":"mobile_app","detail_level":"medium","output_format":"phases_table","extra":"4f53cda18c2baa0c","embedding_model":"openai/text-embedding-3-small","threshold":0.92,"log_only":false,"outcome":"hit","similarity":0.9805}
+```
+
+Un acierto de cualquiera de las dos queda además como `llm_call` con `cache_hit: true`, `cache: "exact"` o `"semantic"` y `cost_usd: 0`: el coste del LLM, que no se llamó.
 
 Cada intento de llamada al LLM escribe una línea JSON en stdout, con su número (`attempt`) y si validó (`valid`): los intentos fallidos también se pagan.
 
@@ -215,9 +298,12 @@ Cada render de plantilla escribe además un `prompt_rendered` con `prompt_versio
 ## Comprobaciones
 
 ```bash
-pnpm test         # caché, contrato de la API, plantillas y lo que mandan los SDK por HTTP, sin llamar a ningún LLM
+pnpm test         # cachés, contrato de la API, plantillas y lo que mandan los SDK por HTTP, sin llamar a ningún LLM
 pnpm typecheck
+docker compose up -d && REDIS_URL=redis://localhost:6379 pnpm test   # también RedisStore, contra Redis Stack de verdad
 ```
+
+Los tests de `RedisStore` usan su propio espacio de nombres (`estimador-test-…`) y lo borran al terminar: no tocan las cachés de dev.
 
 Los golden files salen de la versión Python. Si esta cambia, regenéralos con:
 

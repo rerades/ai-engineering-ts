@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { parseSettings } from "../app/config.ts";
+import { createSemanticCache } from "../app/cache/semantic.ts";
+import { MemoryStore } from "../app/cache/store.ts";
 import { createApp } from "../app/main.ts";
 import type { EstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
@@ -34,9 +36,17 @@ function fakeLLM(metadata: (user: string) => ProjectMetadata | string = () => EM
   });
 }
 
+// Embeddings falsos: FIRST y su paráfrasis se parecen (0.95 ≥ 0.92). Otro texto no tiene embedding (fallo de caché).
+const FIRST = "Una app para que los socios de un club náutico reserven amarres";
+const FIRST_PARAPHRASE = "App de reserva de amarres para los socios del club náutico";
+const VECTORS: Record<string, number[]> = { [FIRST]: [1, 0], [FIRST_PARAPHRASE]: [0.95, Math.sqrt(1 - 0.95 ** 2)] };
+
 function makeApp(provider: RespondingProvider, env: Record<string, string> = {}) {
   const settings = parseSettings({ OPENAI_API_KEY: "fake", ...env });
-  const app = createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(provider) }) });
+  const store = new MemoryStore();
+  const embed = async (text: string) => VECTORS[text] ?? Promise.reject(new Error("sin embedding"));
+  const semanticCache = createSemanticCache({ store, embed, embeddingModel: "fake-embeddings", ...settings.semanticCache });
+  const app = createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(provider), store, semanticCache }) });
   const estimations = () => provider.calls.filter(({ format }) => format !== ProjectMetadata).map(({ prompt }) => prompt);
   return { app, estimations };
 }
@@ -187,4 +197,52 @@ test("el formulario se valida como /estimate (422 que señala el campo) y un cue
   assert.deepEqual((await short.json()).detail[0].loc, ["body", "transcript"]);
   const big = await turn(app, id, "Una app para reservar amarres", [new File([new Uint8Array(20_000)], "grande.pdf")]);
   assert.equal(big.status, 413);
+});
+
+test("el primer turno de una sesión puede salir de la caché exacta o de la semántica; los siguientes, nunca", async () => {
+  const provider = fakeLLM((user) => ({ ...EMPTY_METADATA, project_name: user.includes("náutico") ? "Club náutico" : null }));
+  const { app, estimations } = makeApp(provider);
+
+  const first = await createSession(app);
+  assert.equal((await (await turn(app, first, FIRST)).json()).cached, null);
+  assert.equal(estimations().length, 1);
+
+  // Otra sesión, mismo primer turno: la misma petición que la anterior, sin llamar al modelo que estima.
+  const exact = await createSession(app);
+  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v4", cached: "exact" });
+  const semantic = await createSession(app);
+  assert.equal((await (await turn(app, semantic, FIRST_PARAPHRASE)).json()).cached, "semantic");
+  assert.equal(estimations().length, 1);
+  // Lo que salió de la caché es la respuesta de esa conversación: está en su historial y el extractor la leyó.
+  assert.deepEqual(await state(app, semantic), {
+    session_id: semantic,
+    project_metadata: { ...EMPTY_METADATA, project_name: "Club náutico" },
+    turns: 1,
+    max_turns: 6,
+  });
+
+  // El segundo turno ya depende de la conversación: aunque repita el texto, va al modelo.
+  assert.equal((await (await turn(app, semantic, FIRST)).json()).cached, null);
+  assert.equal(estimations().length, 2);
+  assert.equal(estimations()[1]!.messages.length, 3, "con el turno de la caché en el historial");
+});
+
+test("en el primer turno los adjuntos cuentan: con otro anexo no hay acierto, aunque la transcripción sea la misma", async () => {
+  const { app, estimations } = makeApp(fakeLLM());
+  await turn(app, await createSession(app), FIRST);
+  const withPdf = await (await turn(app, await createSession(app), FIRST_PARAPHRASE, [await fixture("anexo.pdf")])).json();
+  assert.deepEqual([withPdf.cached, withPdf.result.total_hours], [null, WITH_INTEGRATION.total_hours]);
+  assert.equal(estimations().length, 2);
+});
+
+test("los turnos de una sesión (v4) no comparten caché con /estimate (v3)", async () => {
+  const { app, estimations } = makeApp(fakeLLM());
+  await turn(app, await createSession(app), FIRST);
+  const response = await app.request("/api/v1/estimate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ description: FIRST, ...FORM }),
+  });
+  assert.equal((await response.json()).cached, null);
+  assert.equal(estimations().length, 2);
 });

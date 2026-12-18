@@ -18,6 +18,10 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     structuredMaxAttempts: 6,
     moderationApiKey: undefined,
     guardrailsLogOnly: false,
+    redisUrl: undefined,
+    cacheTtlSeconds: 86_400,
+    embeddings: undefined,
+    semanticCache: { threshold: 0.92, ttlSeconds: 86_400, logOnly: false },
     appEnv: "development",
     promptVersion: "v3",
     port: 8001,
@@ -78,4 +82,26 @@ test("LLM_RETRIES es un entero ≥ 0 y LLM_TIMEOUT van en segundos", () => {
 test("STRUCTURED_MAX_ATTEMPTS es un entero ≥ 1: un intento es no reintentar", () => {
   assert.equal(parseSettings({ OPENAI_API_KEY: "sk", STRUCTURED_MAX_ATTEMPTS: "1" }).structuredMaxAttempts, 1);
   assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", STRUCTURED_MAX_ATTEMPTS: "0" }));
+});
+
+test("la caché semántica usa OPENAI_API_KEY y OPENAI_BASE_URL; sin esa clave no hay embeddings", () => {
+  assert.deepEqual(parseSettings({ OPENAI_API_KEY: "sk-or" }).embeddings, {
+    model: "openai/text-embedding-3-small",
+    apiKey: "sk-or",
+    baseUrl: "https://openrouter.ai/api/v1",
+  });
+  assert.equal(parseSettings({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant" }).embeddings, undefined);
+});
+
+test("variables de caché vacías toman el defecto: un umbral vacío no es 0 (serviría cualquier cosa)", () => {
+  const empty = parseSettings({ OPENAI_API_KEY: "sk", REDIS_URL: "", CACHE_TTL: "", SEMANTIC_CACHE_TTL: "", SEMANTIC_CACHE_THRESHOLD: "", SEMANTIC_CACHE_LOG_ONLY: "" });
+  assert.deepEqual([empty.redisUrl, empty.cacheTtlSeconds, empty.semanticCache], [undefined, 86_400, { threshold: 0.92, ttlSeconds: 86_400, logOnly: false }]);
+
+  const set = parseSettings({ OPENAI_API_KEY: "sk", REDIS_URL: "redis://localhost:6379", CACHE_TTL: "60", SEMANTIC_CACHE_THRESHOLD: "0.9", SEMANTIC_CACHE_LOG_ONLY: "true" });
+  assert.deepEqual([set.redisUrl, set.cacheTtlSeconds, set.semanticCache], ["redis://localhost:6379", 60, { threshold: 0.9, ttlSeconds: 86_400, logOnly: true }]);
+
+  for (const SEMANTIC_CACHE_THRESHOLD of ["1.5", "-0.1", "alto"]) {
+    assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", SEMANTIC_CACHE_THRESHOLD }), /SEMANTIC_CACHE_THRESHOLD/, SEMANTIC_CACHE_THRESHOLD);
+  }
+  assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", CACHE_TTL: "0" }));
 });

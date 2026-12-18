@@ -6,7 +6,7 @@
  */
 
 import type { SessionState } from "../routers/sessions.ts";
-import type { DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
+import type { CacheKind, DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
 
 // 422: lista de campos; 400 (guardarraíl): {reason, message}; 404, 413, 415, 502 y 503: texto.
 type ErrorBody = { detail: string | { reason: string; message: string } | { loc: (string | number)[]; msg: string }[] };
@@ -34,6 +34,12 @@ const OUTPUT_FORMATS = {
   line_items: "Partidas",
   narrative: "Narrativo",
 } satisfies Record<OutputFormat, string>;
+
+// Etiqueta para las métricas y aviso sobre la respuesta. Solo el primer turno de una conversación usa la caché.
+const CACHE_LABELS = {
+  exact: ["exacta", "Respuesta de la caché exacta: esta misma petición ya se había estimado."],
+  semantic: ["semántica", "Respuesta de la caché semántica: es la estimación de una petición parecida."],
+} satisfies Record<CacheKind, [label: string, notice: string]>;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Todo el texto del modelo entra como textContent: nada de innerHTML, no hace falta sanear.
@@ -159,11 +165,13 @@ form.addEventListener("submit", async (event) => {
   try {
     const response = await api<EstimationResponse>(`/sessions/${sessionId}/estimate`, { method: "POST", body });
     answer.replaceChildren(...renderResult(response.result, format));
+    if (response.cached) answer.prepend(withClass(el("p", CACHE_LABELS[response.cached][1]), "caption"));
     // Solo se vacían el texto y los adjuntos: los selects se quedan como estaban para el turno siguiente.
     for (const name of ["transcript", "attachments"]) (form.elements.namedItem(name) as HTMLInputElement).value = "";
     renderSession(await api<SessionState>(`/sessions/${sessionId}`));
     renderMetrics([
       ["Versión del prompt", response.prompt_version],
+      ["Caché", response.cached ? CACHE_LABELS[response.cached][0] : "no"],
       ["Tiempo total", `${((performance.now() - started) / 1000).toFixed(1)} s`],
     ]);
   } catch (error) {
