@@ -79,7 +79,7 @@ test("checkInput rechaza los ejemplos de prompt injection de la lección 05", as
 
 test("checkInput rechaza cerrar o abrir las etiquetas con las que el prompt delimita el texto del usuario", async () => {
   const tags = new Set<string>();
-  for (const family of ["estimation", "metadata_extraction"]) {
+  for (const family of ["estimation", "metadata_extraction", "conversation_summary"]) {
     const templates = new URL(`../app/prompts/${family}/`, import.meta.url);
     for (const version of await readdir(templates)) {
       for (const file of await readdir(new URL(`${version}/`, templates))) {

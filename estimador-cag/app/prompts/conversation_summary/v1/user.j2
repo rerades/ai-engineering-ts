@@ -1,0 +1,21 @@
+<resumen_anterior>
+{% if previous %}
+{{ previous }}
+{% endif %}
+</resumen_anterior>
+
+<turnos_que_salen>
+{% for turn in turns %}
+<turno>
+<texto_del_cliente>
+{{ turn.transcript }}
+</texto_del_cliente>
+<estimacion_respondida>
+{{ turn.result.summary }}
+Total: {{ turn.result.total_hours }} horas, {{ turn.result.total_cost_eur }} €, {{ turn.result.duration_weeks }} semanas. Equipo: {{ turn.result.team }}.
+</estimacion_respondida>
+</turno>
+{% endfor %}
+</turnos_que_salen>
+
+Devuelve el resumen acumulado.
