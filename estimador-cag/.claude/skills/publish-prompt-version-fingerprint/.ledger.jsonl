@@ -1,0 +1,1 @@
+{"action": "create", "reason": "Publishing a prompt version needs its fingerprint, and the helper is not exported, so the agent had to hand-build a copy of the test with rewritten imports. Capturing the steps and a script saves that detour. Project-level because it names this repo's paths.", "evidence": "references/evidence-101073dc.md"}

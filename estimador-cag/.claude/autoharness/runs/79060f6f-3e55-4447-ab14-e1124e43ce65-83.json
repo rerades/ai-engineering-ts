@@ -1,0 +1,19 @@
+{
+  "run_id": "79060f6f-3e55-4447-ab14-e1124e43ce65-83",
+  "verdicts": [
+    {
+      "action": "patch",
+      "name": "anthropic-sdk-via-openrouter",
+      "ok": true,
+      "findings": [],
+      "notes": []
+    },
+    {
+      "action": "create",
+      "name": "publish-prompt-version-fingerprint",
+      "ok": true,
+      "findings": [],
+      "notes": []
+    }
+  ]
+}
