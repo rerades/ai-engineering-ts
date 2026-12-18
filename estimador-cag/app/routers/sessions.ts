@@ -12,7 +12,7 @@ import { InputGuardrailViolation } from "../guardrails/input.ts";
 import { log } from "../log.ts";
 import { DetailLevel, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
 import type { Estimator } from "../services/llm-service.ts";
-import { AnchorRule, ProjectMetadata, type SessionStore } from "../sessions.ts";
+import { AnchorRule, ProjectMetadata, type SessionStore, Tier, TierRule } from "../sessions.ts";
 import { ErrorDetail, fastApiRouter, guardrailResponse, json, llmError, llmErrors, toResponse, ValidationError } from "./estimations.ts";
 
 const MAX_ATTACHMENTS = 5; // ponytail: acota el prompt junto con MAX_ATTACHMENT_CHARS; subirlo si hace falta
@@ -29,6 +29,8 @@ export const SessionState = z
     anchors: z.array(z.object({ rules: z.array(AnchorRule) })).openapi({
       description: "Los turnos anclados que ya salieron de la ventana, en orden, con las reglas que los anclaron: siguen literales en el prompt",
     }),
+    last_resolved_tier: Tier.nullable().openapi({ description: "El tier del último turno; null hasta el primero" }),
+    last_tier_rule: TierRule.nullable().openapi({ description: "La regla que decidió ese tier (explicit_override si lo eligió quien llama)" }),
   })
   .openapi("SessionState");
 export type SessionState = z.infer<typeof SessionState>;
@@ -48,6 +50,7 @@ const SessionTurnForm = z
     project_type: ProjectType,
     detail_level: DetailLevel,
     output_format: OutputFormat,
+    tier: Tier.optional().openapi({ description: "Para quién es la estimación. Sin él, lo deducen las reglas a partir del turno y de project_metadata" }),
     attachments: Attachments,
   })
   .openapi("SessionTurnForm");
@@ -67,8 +70,8 @@ const getSessionRoute = createRoute({
   path: "/sessions/{session_id}",
   tags: ["sessions"],
   description:
-    "project_metadata (lo que se sabe del proyecto), cuántos turnos hay en la ventana del historial, el resumen de los que salieron y " +
-    "los turnos anclados.",
+    "project_metadata (lo que se sabe del proyecto), cuántos turnos hay en la ventana del historial, el resumen de los que salieron, " +
+    "los turnos anclados y el tier del último turno con la regla que lo decidió.",
   request: { params: SessionParams },
   responses: { 200: json(SessionState, "Estado de la sesión"), 404: notFound },
 });
@@ -88,7 +91,7 @@ export function sessionsRouter({
     tags: ["sessions"],
     description:
       "Un turno de la conversación. El texto de los adjuntos se añade a la transcripción tras una línea " +
-      "`--- attachment: <nombre> ---`. El modelo recibe project_metadata y el resumen en el system, los turnos " +
+      "`--- attachment: <nombre> ---`. El modelo recibe project_metadata, el resumen y el tier en el system, los turnos " +
       "anclados y los últimos SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata y, si un turno " +
       "normal salió de la ventana, otro lo integra en el resumen. Solo el primer turno, que aún no " +
       "depende de la conversación, puede salir de la caché exacta o de la semántica (`cached`).",
@@ -124,7 +127,7 @@ export function sessionsRouter({
     .openapi(getSessionRoute, (c) => {
       const session = store.get(c.req.valid("param").session_id);
       if (!session) return c.json({ detail: "La sesión no existe" }, 404);
-      const { id, metadata, history } = session;
+      const { id, metadata, history, tier } = session;
       return c.json(
         {
           session_id: id,
@@ -133,6 +136,8 @@ export function sessionsRouter({
           max_turns: history.maxTurns,
           summary: history.summary,
           anchors: history.anchors.map(({ anchor }) => ({ rules: [...anchor] })),
+          last_resolved_tier: tier?.tier ?? null,
+          last_tier_rule: tier?.rule ?? null,
         },
         200,
       );
