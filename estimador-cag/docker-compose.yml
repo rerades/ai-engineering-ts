@@ -1,0 +1,21 @@
+# Solo Redis: la app se arranca fuera de Docker con `pnpm dev` y REDIS_URL=redis://localhost:6379.
+# Redis Stack trae RediSearch (FT.CREATE / FT.SEARCH), que la caché semántica necesita: redis:7-alpine no lo tiene.
+# Versión fijada, la del curso.
+
+services:
+  redis:
+    image: redis/redis-stack:7.4.0-v0
+    container_name: estimador-redis
+    ports:
+      - "6379:6379"
+      - "8001:8001" # RedisInsight, para mirar las claves y el índice
+    volumes:
+      - redis_data:/data # las cachés sobreviven a `docker compose down` (sin -v)
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  redis_data:
