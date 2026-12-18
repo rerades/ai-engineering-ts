@@ -7,7 +7,8 @@
 
 import type { CacheKind, DetailLevel, EstimationRequest, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType, PromptPreview } from "../schemas.ts";
 
-type ErrorBody = { detail: string | { loc: (string | number)[]; msg: string }[] };
+// 422: lista de campos; 400 (guardarraíl): {reason, message}; 502/503: texto.
+type ErrorBody = { detail: string | { reason: string; message: string } | { loc: (string | number)[]; msg: string }[] };
 
 const API = "/api/v1";
 
@@ -113,6 +114,7 @@ function readRequest(): EstimationRequest {
 
 function errorMessage({ detail }: ErrorBody): string {
   if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return detail.message;
   return detail.map(({ loc, msg }) => `${loc.at(-1)}: ${msg}`).join("\n");
 }
 

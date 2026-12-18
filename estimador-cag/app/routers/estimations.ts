@@ -9,8 +9,13 @@ import { EstimationRequest, EstimationResponse, PromptPreview } from "../schemas
 import { errorMessage } from "../log.ts";
 import type { Estimation, Estimator } from "../services/llm-service.ts";
 import { ProvidersUnavailableError } from "../services/providers.ts";
+import { InputGuardrailViolation } from "../guardrails/input.ts";
 
 const ErrorDetail = z.object({ detail: z.string() }).openapi("ErrorDetail");
+
+const GuardrailError = z
+  .object({ detail: z.object({ reason: z.enum(["pii", "prompt_injection", "moderation"]), message: z.string() }) })
+  .openapi("GuardrailError");
 
 const ValidationError = z
   .object({ detail: z.array(z.object({ type: z.string(), loc: z.array(z.union([z.string(), z.number()])), msg: z.string() })) })
@@ -29,6 +34,7 @@ const estimationInput = {
   body: { content: { "application/json": { schema: EstimationRequest } }, required: true },
 };
 const llmErrors = {
+  400: json(GuardrailError, "Un guardarraíl de entrada rechazó la petición: datos personales, instrucciones para el modelo o moderación"),
   422: json(ValidationError, "La petición no cumple el esquema"),
   502: json(ErrorDetail, "El LLM falló a mitad de la respuesta, o ninguna respuesta cumplió el esquema en STRUCTURED_MAX_ATTEMPTS intentos"),
   503: json(ErrorDetail, "Ningún proveedor del LLM (ni el principal ni el respaldo) llegó a responder"),
@@ -54,6 +60,7 @@ const estimateStreamRoute = createRoute({
   request: estimationInput,
   responses: {
     200: { content: { "text/event-stream": { schema: z.string() } }, description: "Stream SSE de la estimación" },
+    400: llmErrors[400],
     422: llmErrors[422],
   },
 });
@@ -96,18 +103,30 @@ export function estimationsRouter({ estimator }: { estimator: Estimator }) {
     throw error;
   });
 
+  const guardrailResponse = (c: Context, error: InputGuardrailViolation) =>
+    c.json({ detail: { reason: error.reason, message: error.message } }, 400);
+
   return router
     .openapi(estimateRoute, async (c) => {
+      const request = c.req.valid("json");
       try {
-        return c.json(toResponse(await estimator.generateEstimation(c.req.valid("json"), c.req.valid("query").prompt_version)), 200);
+        await estimator.checkInput(request);
+        return c.json(toResponse(await estimator.generateEstimation(request, c.req.valid("query").prompt_version)), 200);
       } catch (error) {
+        if (error instanceof InputGuardrailViolation) return guardrailResponse(c, error);
         const { status, detail } = llmError(error);
         return c.json({ detail }, status);
       }
     })
-    .openapi(estimateStreamRoute, (c) => {
+    .openapi(estimateStreamRoute, async (c) => {
       const request = c.req.valid("json");
       const version = c.req.valid("query").prompt_version;
+      try {
+        await estimator.checkInput(request); // antes de abrir el SSE: después ya se ha respondido 200
+      } catch (error) {
+        if (error instanceof InputGuardrailViolation) return guardrailResponse(c, error);
+        throw error;
+      }
       return streamSSE(c, async (stream) => {
         try {
           for await (const item of estimator.streamEstimation(request, version)) {

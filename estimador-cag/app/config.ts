@@ -18,6 +18,8 @@ const EnvSchema = z
     LLM_TIMEOUT: z.coerce.number().positive().default(30), // segundos por petición
     // Intentos para que la respuesta cumpla EstimationResult; cada fallo vuelve al modelo con el error.
     STRUCTURED_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(6),
+    // Clave directa de OpenAI solo para /moderations (OpenRouter no la tiene). Vacío = sin moderación.
+    OPENAI_MODERATION_API_KEY: optional,
     APP_ENV: z.string().default("development"),
     PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v3"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
@@ -49,6 +51,7 @@ const EnvSchema = z
       llmRetries: env.LLM_RETRIES,
       llmTimeoutMs: env.LLM_TIMEOUT * 1000,
       structuredMaxAttempts: env.STRUCTURED_MAX_ATTEMPTS,
+      moderationApiKey: env.OPENAI_MODERATION_API_KEY,
       appEnv: env.APP_ENV,
       promptVersion: env.PROMPT_VERSION,
       port: env.PORT,
