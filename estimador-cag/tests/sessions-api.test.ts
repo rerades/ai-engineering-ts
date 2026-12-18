@@ -6,10 +6,10 @@ import { parseSettings } from "../app/config.ts";
 import { createSemanticCache } from "../app/cache/semantic.ts";
 import { MemoryStore } from "../app/cache/store.ts";
 import { createApp } from "../app/main.ts";
-import type { EstimationResult } from "../app/schemas.ts";
+import { EstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { type ChatPrompt, withFallback } from "../app/services/providers.ts";
-import { EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
+import { ConversationSummary, EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
 import { ATTACHMENT_PHRASE, pdf } from "../scripts/make-fixtures.ts";
 import { FAKE_RESULT, RespondingProvider } from "./fake-provider.ts";
 
@@ -24,14 +24,30 @@ const WITH_INTEGRATION: EstimationResult = {
 };
 
 const lastUser = (prompt: ChatPrompt) => prompt.messages.at(-1)?.content ?? "";
+const firstUser = (prompt: ChatPrompt) => prompt.messages[0]?.content ?? "";
 
-/** Estima FAKE_RESULT (o WITH_INTEGRATION si el turno trae el anexo) y extrae los metadatos que diga `metadata`. */
-function fakeLLM(metadata: (user: string) => ProjectMetadata | string = () => EMPTY_METADATA) {
+const PREVIOUS_SUMMARY = /<resumen_anterior>\n([\s\S]*?)<\/resumen_anterior>/;
+const SUMMARY_BLOCK = /<resumen_conversacion>\n([\s\S]*?)<\/resumen_conversacion>/;
+/** Los números de los turnos "Turno n: …" que aparecen en un texto, en orden. */
+const turnNumbers = (text: string) => [...text.matchAll(/Turno (\d+):/g)].map((match) => Number(match[1]));
+
+/** El resumidor falso: el resumen anterior seguido de "Tn" por cada turno que sale. */
+const echoSummary = (user: string) => {
+  const previous = PREVIOUS_SUMMARY.exec(user)?.[1]?.trim();
+  return JSON.stringify({ summary: [previous, ...turnNumbers(user).map((n) => `T${n}`)].filter(Boolean).join(" ") });
+};
+
+/**
+ * Estima FAKE_RESULT (o WITH_INTEGRATION si el turno trae el anexo), extrae los metadatos que diga `metadata`
+ * y resume lo que diga `summary`.
+ */
+function fakeLLM(metadata: (user: string) => ProjectMetadata | string = () => EMPTY_METADATA, summary: (user: string) => string = echoSummary) {
   return new RespondingProvider((prompt, format) => {
     if (format === ProjectMetadata) {
       const value = metadata(lastUser(prompt));
       return typeof value === "string" ? value : JSON.stringify(value);
     }
+    if (format === ConversationSummary) return summary(firstUser(prompt)); // en un reintento, el último es el error
     return JSON.stringify(lastUser(prompt).includes(ATTACHMENT_PHRASE) ? WITH_INTEGRATION : FAKE_RESULT);
   });
 }
@@ -47,8 +63,8 @@ function makeApp(provider: RespondingProvider, env: Record<string, string> = {})
   const embed = async (text: string) => VECTORS[text] ?? Promise.reject(new Error("sin embedding"));
   const semanticCache = createSemanticCache({ store, embed, embeddingModel: "fake-embeddings", ...settings.semanticCache });
   const app = createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(provider), store, semanticCache }) });
-  const estimations = () => provider.calls.filter(({ format }) => format !== ProjectMetadata).map(({ prompt }) => prompt);
-  return { app, estimations };
+  const calls = (schema: unknown) => provider.calls.filter(({ format }) => format === schema).map(({ prompt }) => prompt);
+  return { app, estimations: () => calls(EstimationResult), summaries: () => calls(ConversationSummary).map(firstUser) };
 }
 
 async function createSession(app: ReturnType<typeof createApp>): Promise<string> {
@@ -79,11 +95,11 @@ test("dos turnos enlazados: project_metadata crece tras cada uno y el segundo sy
     ),
   );
   const id = await createSession(app);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6 });
+  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6, summary: null, anchors: [] });
 
   const first = await turn(app, id, "Proyecto Faro: una app en React Native con Firebase para reservar amarres");
   assert.equal(first.status, 200);
-  assert.deepEqual(await first.json(), { result: FAKE_RESULT, prompt_version: "v4", cached: null });
+  assert.deepEqual(await first.json(), { result: FAKE_RESULT, prompt_version: "v5", cached: null });
   const afterFirst = await state(app, id);
   assert.equal(afterFirst.turns, 1);
   assert.deepEqual(afterFirst.project_metadata, { ...EMPTY_METADATA, project_name: "Proyecto Faro", mentioned_technologies: ["React Native", "Firebase"] });
@@ -149,12 +165,67 @@ test("8 turnos con SESSION_MAX_TURNS=6: cada llamada lleva como mucho 6 turnos p
   assert.equal((await state(app, id)).turns, 6);
 });
 
+test("un turno anclado sale de la ventana y sigue literal; los demás se resumen, con el resumen anterior, y el resumen llega al system", async () => {
+  const { app, estimations, summaries } = makeApp(fakeLLM(), { SESSION_MAX_TURNS: "2" });
+  const id = await createSession(app);
+  const transcript = (n: number) =>
+    n === 2 ? "Turno 2: hemos firmado el NDA y el presupuesto está cerrado en 30.000 €" : `Turno ${n}: el cliente añade un requisito más a la app de amarres`;
+  for (let n = 1; n <= 8; n++) assert.equal((await turn(app, id, transcript(n))).status, 200, `turno ${n}`);
+
+  const calls = estimations();
+  // Los turnos previos que lleva cada llamada: el 2 (anclado) desde que sale de la ventana, y la ventana de 2.
+  assert.deepEqual(
+    calls.map(({ messages }) => messages.slice(0, -1).flatMap(({ role, content }) => (role === "user" ? turnNumbers(content) : []))),
+    [[], [1], [1, 2], [2, 3], [2, 3, 4], [2, 4, 5], [2, 5, 6], [2, 6, 7]],
+  );
+  const anchored = lastUser(calls[1]!);
+  for (const call of calls.slice(4)) {
+    assert.equal(call.messages[0]!.content, anchored, "el turno anclado va literal, el primero");
+    assert.deepEqual(
+      call.messages.map(({ role }) => role),
+      ["user", "assistant", "user", "assistant", "user", "assistant", "user"],
+    );
+  }
+
+  // Un resumen por cada turno normal que sale (el 2 no), y cada uno parte del anterior.
+  assert.deepEqual(
+    summaries().map((user) => [PREVIOUS_SUMMARY.exec(user)?.[1]?.trim(), turnNumbers(user)]),
+    [
+      ["", [1]],
+      ["T1", [3]],
+      ["T1 T3", [4]],
+      ["T1 T3 T4", [5]],
+      ["T1 T3 T4 T5", [6]],
+    ],
+  );
+  assert.deepEqual(
+    calls.map(({ system }) => SUMMARY_BLOCK.exec(system)?.[1]?.trim()),
+    ["", "", "", "T1", "T1", "T1 T3", "T1 T3 T4", "T1 T3 T4 T5"],
+  );
+  const { turns, summary, anchors } = await state(app, id);
+  assert.deepEqual({ turns, summary, anchors }, { turns: 2, summary: "T1 T3 T4 T5 T6", anchors: [{ rules: ["nda", "budget_locked"] }] });
+});
+
+test("si el resumidor falla, el turno responde igual, el resumen anterior se queda y el detalle de esos turnos se pierde", async () => {
+  const { app, estimations, summaries } = makeApp(
+    fakeLLM(undefined, (user) => (turnNumbers(user).includes(2) ? "esto no es json" : echoSummary(user))),
+    { SESSION_MAX_TURNS: "2" },
+  );
+  const id = await createSession(app);
+  for (let n = 1; n <= 6; n++) assert.equal((await turn(app, id, `Turno ${n}: el cliente añade un requisito más a la app de amarres`)).status, 200);
+  assert.equal(summaries().filter((user) => turnNumbers(user).includes(2)).length, 2, "dos intentos con el turno 2");
+  assert.deepEqual(
+    estimations().map(({ system }) => SUMMARY_BLOCK.exec(system)?.[1]?.trim()),
+    ["", "", "", "T1", "T1", "T1 T3"],
+  );
+});
+
 test("si el extractor de metadatos falla, el turno responde igual y project_metadata no cambia", async () => {
   const { app } = makeApp(fakeLLM(() => "esto no es json"));
   const id = await createSession(app);
   const response = await turn(app, id, "Proyecto Faro: una app para reservar amarres");
   assert.equal(response.status, 200);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6 });
+  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6, summary: null, anchors: [] });
 });
 
 test("una sesión que no existe es un 404, también al estimar", async () => {
@@ -209,7 +280,7 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
 
   // Otra sesión, mismo primer turno: la misma petición que la anterior, sin llamar al modelo que estima.
   const exact = await createSession(app);
-  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v4", cached: "exact" });
+  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v5", cached: "exact" });
   const semantic = await createSession(app);
   assert.equal((await (await turn(app, semantic, FIRST_PARAPHRASE)).json()).cached, "semantic");
   assert.equal(estimations().length, 1);
@@ -219,6 +290,8 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
     project_metadata: { ...EMPTY_METADATA, project_name: "Club náutico" },
     turns: 1,
     max_turns: 6,
+    summary: null,
+    anchors: [],
   });
 
   // El segundo turno ya depende de la conversación: aunque repita el texto, va al modelo.
@@ -235,7 +308,7 @@ test("en el primer turno los adjuntos cuentan: con otro anexo no hay acierto, au
   assert.equal(estimations().length, 2);
 });
 
-test("los turnos de una sesión (v4) no comparten caché con /estimate (v3)", async () => {
+test("los turnos de una sesión (v5) no comparten caché con /estimate (v3)", async () => {
   const { app, estimations } = makeApp(fakeLLM());
   await turn(app, await createSession(app), FIRST);
   const response = await app.request("/api/v1/estimate", {

@@ -13,11 +13,11 @@ import nunjucks from "nunjucks";
 
 import { log } from "../log.ts";
 import type { EstimationRequest, EstimationResult } from "../schemas.ts";
-import { EMPTY_METADATA, type ProjectMetadata } from "../sessions.ts";
+import { EMPTY_METADATA, type ProjectMetadata, type Turn } from "../sessions.ts";
 
 export const DEFAULT_PROMPT_VERSION = "v3";
-/** Las sesiones necesitan el bloque <project_metadata>, que aparece en v4: no siguen a PROMPT_VERSION. */
-export const SESSION_PROMPT_VERSION = "v4";
+/** Las sesiones necesitan <project_metadata> (desde v4) y <resumen_conversacion> (desde v5): no siguen a PROMPT_VERSION. */
+export const SESSION_PROMPT_VERSION = "v5";
 
 const PROMPTS_DIR = new URL(".", import.meta.url);
 
@@ -47,12 +47,25 @@ function render(dir: string, version: string, context: object): RenderedPrompt {
   return { version, system, user, hash };
 }
 
-/** `metadata` solo lo usan las versiones con bloque <project_metadata> (v4+); fuera de una sesión va vacío. */
-export function renderEstimationPrompt(request: EstimationRequest, version = DEFAULT_PROMPT_VERSION, metadata: ProjectMetadata = EMPTY_METADATA): RenderedPrompt {
-  return render(`estimation/${version}`, version, { ...request, metadata });
+/**
+ * `metadata` solo lo usan las versiones con bloque <project_metadata> (v4+) y `summary`, las que tienen
+ * <resumen_conversacion> (v5+); fuera de una sesión van vacíos.
+ */
+export function renderEstimationPrompt(
+  request: EstimationRequest,
+  version = DEFAULT_PROMPT_VERSION,
+  metadata: ProjectMetadata = EMPTY_METADATA,
+  summary: string | null = null,
+): RenderedPrompt {
+  return render(`estimation/${version}`, version, { ...request, metadata, summary });
 }
 
 /** El prompt del extractor de project_metadata: los hechos que ya había y el último turno. */
 export function renderMetadataExtractionPrompt(context: { previous: ProjectMetadata; transcript: string; result: EstimationResult }): RenderedPrompt {
   return render("metadata_extraction/v1", "metadata_extraction/v1", context);
+}
+
+/** El prompt del resumidor: el resumen anterior (null en la primera pasada) y los turnos que salen de la ventana. */
+export function renderConversationSummaryPrompt(context: { previous: string | null; turns: readonly Turn[] }): RenderedPrompt {
+  return render("conversation_summary/v1", "conversation_summary/v1", context);
 }

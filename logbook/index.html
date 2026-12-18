@@ -594,7 +594,7 @@
 
 <section id="s5"><div class="cols">
   <div>
-    <p class="date">Sesión 5, ejercicio previo. La clase todavía no se ha dado</p>
+    <p class="date">Sesión 5, ejercicio previo hecho; del código de la clase, la compresión con resumen y anclas (falta el tier dinámico y Actor-Critic-Boss)</p>
     <h2>Una conversación necesita historial y memoria, y no son lo mismo</h2>
     <p class="lead">Hasta ahora cada estimación empezaba de cero. Ahora el cliente vuelve con "quitamos las notificaciones, pero añadimos un panel web" y el estimador sabe de qué proyecto le habla. Lo consigue con dos piezas distintas: el historial y la memoria.</p>
 
@@ -677,10 +677,39 @@ Sincronizar socios y cuotas con SAP Business One…
     <h3>Las sesiones viven en un Map</h3>
     <p>Sin base de datos ni Redis. Se pierden al reiniciar y, con varios procesos, cada uno tendría su propio mapa. Para un ejercicio es suficiente, y las limitaciones están escritas en el código: las sesiones nunca se borran, y dos turnos simultáneos en la misma sesión pueden pisarse. El navegador guarda el <code>session_id</code> en <code>sessionStorage</code>, el equivalente al <code>session_state</code> de Streamlit. Al recargar, recupera la sesión si el servidor todavía la tiene.</p>
 
+    <h3>Lo que sale de la ventana ya no se pierde: se resume o se ancla</h3>
+    <p>La ventana deslizante olvida de golpe. La estrategia híbrida de la clase reparte cada turno que sale de ella entre dos sitios, y el prompt queda con tres memorias además de <code>project_metadata</code>:</p>
+    <div class="table"><table>
+      <thead><tr><th>Memoria</th><th>Qué guarda</th><th>Dónde va en la llamada</th></tr></thead>
+      <tbody>
+        <tr><th>Ventana</th><td>Los últimos turnos, literales.</td><td>En <code>messages</code>.</td></tr>
+        <tr><th>Anclas</th><td>Los turnos con un compromiso firme: NDA o contrato firmado, alcance o presupuesto cerrados, una normativa como el RGPD, una fecha límite. Nunca salen, y van literales.</td><td>En <code>messages</code>, antes de la ventana.</td></tr>
+        <tr><th>Resumen</th><td>El resto de turnos que salen de la ventana. Otra llamada al modelo los integra en un texto que se reescribe entero cada vez.</td><td>En el <code>system</code>, bloque <code>&lt;resumen_conversacion&gt;</code>.</td></tr>
+      </tbody></table></div>
+    <p>Un ancla se detecta una sola vez, cuando llega el turno, con una tabla de expresiones regulares en inglés y en español: "hemos firmado el NDA", "el presupuesto está cerrado en 30.000 €". Se busca en la transcripción del cliente y no en el prompt ya montado, porque el texto de la propia plantilla, que habla de contratos y presupuestos, activaba dos reglas. La tabla es conservadora a propósito: un falso positivo engorda el prompt para siempre, y uno negativo solo manda el turno al resumen. "No hay NDA todavía" no ancla: si hay una negación en las tres palabras de antes, la coincidencia no cuenta.</p>
+    <figure>
+      <figcaption>El turno ya sabe si es un ancla, en <a href="https://github.com/rerades/ai-engineering-ts/blob/6993220/estimador-cag/app/sessions.ts"><code>sessions.ts</code></a></figcaption>
+<pre><code>type Turn = { user: string; result: EstimationResult; transcript: string; anchor: AnchorRule[] };
+// append(turn) mantiene la ventana, pasa las anclas que salen a `anchors`
+// y devuelve los turnos normales que salen, para el resumidor.</code></pre>
+    </figure>
+    <p>El resumen va en el <code>system</code>, no como un mensaje <code>user</code> inventado como en la clase. Allí, el resumen y el primer ancla quedaban como dos mensajes <code>user</code> seguidos, y los roles dejaban de alternar. Además, el resumen es memoria, no conversación. Eso pidió una versión nueva del prompt, <code>v5</code>. La <code>v4</code> no se toca.</p>
+    <div class="table"><table>
+      <thead><tr><th>Prueba real, ventana de 2 turnos</th><th>Qué pasó</th></tr></thead>
+      <tbody>
+        <tr><th>Turno 2: "hemos firmado el NDA y el presupuesto está cerrado en 30.000 €"</th><td>Se queda anclado. En cada llamada posterior sale el primero, literal y una sola vez.</td></tr>
+        <tr><th>Turnos 5 y 6, cuando ese dato solo está en el ancla</th><td>El modelo sigue diciendo "dentro del presupuesto cerrado de 30.000 €", y el nombre del proyecto no se pierde.</td></tr>
+        <tr><th>Un turno que se sale del tope</th><td>Se niega a estimar, con "Out of scope", en 2 de 2 sesiones. Una sesión de control sin el ancla estimó 25.200 €.</td></tr>
+        <tr><th>El resumidor</th><td>Unos 0,0002 $ por pasada y entre 5 y 7 s, en paralelo con el extractor de <code>project_metadata</code>. El primer prompt repetía todas las estimaciones pasadas y llegó a 1.382 caracteres; con la corrección, que guarda solo la última, se queda entre 600 y 850.</td></tr>
+      </tbody></table></div>
+    <p>Dos límites quedan anotados. Las anclas nunca salen, así que una conversación con muchos compromisos crece sin techo. Y si el resumidor falla, el resumen anterior se conserva, pero el detalle de los turnos que salían se pierde. Que el modelo se niegue a estimar por encima del presupuesto cerrado tampoco es lo ideal: lo útil sería estimar igualmente y avisar, y eso necesita otra regla en el prompt.</p>
+
     <h3>En qué se separa este repositorio de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
       <tbody>
+        <tr><th>Resumen acumulado</th><td>Un mensaje <code>user</code> al principio de la conversación.</td><td>Un bloque en el <code>system</code> (<code>v5</code>), para que los roles sigan alternando.</td></tr>
+        <tr><th>Detección de anclas</th><td>Patrones solo en inglés sobre el mensaje ya montado, más un clasificador con LLM opcional.</td><td>Patrones en inglés y en español sobre la transcripción, con la negación cercana descartada. Sin clasificador.</td></tr>
         <tr><th>Historial</th><td>Una lista de mensajes que se recorta de dos en dos.</td><td>Una lista de turnos. Recortar de dos en dos no hace falta, porque no hay forma de dejar un mensaje suelto.</td></tr>
         <tr><th>Extracción de texto</th><td><code>pypdf</code> y <code>python-docx</code>.</td><td><code>unpdf</code> y <code>mammoth</code>.</td></tr>
         <tr><th>PDF sin texto</th><td>Se ignora.</td><td>422: el usuario cree que el modelo lo ha leído.</td></tr>
@@ -729,7 +758,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Guardrails de entrada", text: "Datos personales, injection y moderación: 400 antes de llamar al modelo", file: "guardrails/input.ts", from: 4 },
     { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4, until: 4 },
     { name: "Plantilla con memoria", text: "v4: el system lleva <project_metadata> con los hechos de la sesión", file: "prompts/loader.ts", from: 5 },
-    { name: "Historial", text: "Los últimos 6 turnos van en messages", file: "sessions.ts", from: 5 },
+    { name: "Historial", text: "Las anclas y los últimos 6 turnos van en messages; los que salen sin ancla, al resumen del system", file: "sessions.ts", commit: "6993220", from: 5 },
     { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí. En una sesión, solo el primer turno", file: "services/llm-service.ts", from: 3 },
     { name: "Caché semántica", text: "Si ya respondió a algo casi igual en el mismo bucket, también termina aquí", file: "cache/semantic.ts", commit: "4ae3e10", from: 4 },
     { name: "System prompt", text: "Instrucciones y tres ejemplos", file: "services/llm-service.ts", from: 2, until: 3 },
@@ -739,6 +768,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Validación", text: "Esquema zod con las sumas; si no valida, el modelo reintenta con el error", file: "services/structured.ts", from: 4 },
     { name: "Filtro de salida", text: "Fuera de alcance: sin fases ni importes", file: "guardrails/output.ts", from: 4 },
     { name: "Extractor de memoria", text: "Una segunda llamada saca los hechos del turno y los suma a project_metadata", file: "services/llm-service.ts", from: 5 },
+    { name: "Resumidor", text: "Integra en el resumen los turnos que salen de la ventana sin ser anclas", file: "services/llm-service.ts", commit: "6993220", from: 5 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];

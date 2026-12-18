@@ -13,16 +13,18 @@ import {
   PROMPT_VERSIONS,
   type RenderedPrompt,
   renderEstimationPrompt,
+  renderConversationSummaryPrompt,
   renderMetadataExtractionPrompt,
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
 import { type CacheKind, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
-import { isEmpty, mergeMetadata, ProjectMetadata, type Session } from "../sessions.ts";
+import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, type Session, type Turn } from "../sessions.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
 
-// El extractor de project_metadata es un extra: si no valida pronto, se queda lo que había.
+// El extractor de project_metadata y el resumidor son extras: si no validan pronto, se queda lo que había.
 const METADATA_MAX_ATTEMPTS = 2;
+const SUMMARY_MAX_ATTEMPTS = 2;
 
 /** El resultado validado, la versión del prompt que lo generó y de qué caché salió (null = del LLM). */
 export type Estimation = { readonly result: EstimationResult; readonly promptVersion: string; readonly cached: CacheKind | null };
@@ -56,8 +58,9 @@ export type Estimator = {
   streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
   /**
    * Un turno de una sesión, con el prompt SESSION_PROMPT_VERSION: guardarraíles de entrada, estimación con el
-   * historial y los metadatos, y después un segundo LLM que actualiza project_metadata. Añade el turno al
-   * historial y cambia los metadatos de la sesión. Solo el primer turno usa las cachés: los demás dependen
+   * historial, el resumen y los metadatos, y después un segundo LLM que actualiza project_metadata y, si un
+   * turno normal salió de la ventana, un tercero que lo integra en el resumen. Añade el turno al historial y
+   * cambia los metadatos y el resumen de la sesión. Solo el primer turno usa las cachés: los demás dependen
    * de la conversación.
    */
   estimateTurn(session: Session, turn: SessionTurn): Promise<Estimation>;
@@ -253,6 +256,25 @@ export function createEstimator({
     }
   }
 
+  /**
+   * El resumen acumulado con los turnos que acaban de salir de la ventana. Si el resumidor falla, se queda el
+   * resumen anterior y el detalle de esos turnos se pierde: ya no están en la ventana ni en el resumen.
+   */
+  async function summarize(session: Session, evicted: readonly Turn[]): Promise<string | null> {
+    const previous = session.history.summary;
+    const prompt = renderConversationSummaryPrompt({ previous, turns: evicted });
+    const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
+    const context = { session_id: session.id, prompt_version: prompt.version, prompt_hash: prompt.hash, evicted_turns: evicted.length };
+    try {
+      const { summary } = await finalValue(structuredCall(chat, ConversationSummary, SUMMARY_MAX_ATTEMPTS, context));
+      log("info", "summary_updated", { ...context, previous_chars: previous?.length ?? 0, summary_chars: summary.length });
+      return summary;
+    } catch (error) {
+      log("warning", "summary_failed", { ...context, lost_turns: evicted.length, error: errorMessage(error) });
+      return previous;
+    }
+  }
+
   return {
     renderPrompt,
 
@@ -271,19 +293,23 @@ export function createEstimator({
     async estimateTurn(session, { transcript, attachments, ...form }) {
       const description = appendAttachments(transcript, attachments);
       await checkInput(description, moderate, settings.guardrailsLogOnly); // los adjuntos también acaban en el prompt
-      const prompt = renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata);
+      const { history } = session;
+      const prompt = renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary);
       const context = {
         session_id: session.id,
         prompt_version: prompt.version,
         prompt_hash: prompt.hash,
-        history_turns: session.history.turns.length,
+        history_turns: history.turns.length,
+        history_anchors: history.anchors.length,
+        summary_chars: history.summary?.length ?? 0,
         metadata_empty: isEmpty(session.metadata),
       };
       // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
-      // que la respuesta solo depende del formulario y puede salir de las cachés. Con v4 en el bucket no se
+      // que la respuesta solo depende del formulario y puede salir de las cachés. Con v5 en el bucket no se
       // mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos van al bucket, como los proyectos
-      // de referencia. Desde el segundo turno la respuesta depende de la conversación: sin caché.
-      const firstTurn = session.history.turns.length === 0 && isEmpty(session.metadata);
+      // de referencia. Desde el segundo turno la respuesta depende de la conversación: sin caché. Una ventana
+      // vacía basta: la ventana nunca se vacía, así que tampoco hay anclados ni resumen.
+      const firstTurn = history.turns.length === 0 && isEmpty(session.metadata);
       const cache = firstTurn ? await lookupCaches(prompt, { text: transcript, form, extra: attachments }, context) : undefined;
 
       let result: EstimationResult;
@@ -291,13 +317,21 @@ export function createEstimator({
       if (cache?.hit) {
         ({ result, kind: cached } = cache.hit);
       } else {
-        const chat = session.history.toChatPrompt(prompt.system, prompt.user);
+        const chat = history.toChatPrompt(prompt.system, prompt.user);
         result = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)));
         await cache?.save(result);
       }
       // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
-      session.history.append({ user: prompt.user, assistant: JSON.stringify(result) });
-      session.metadata = await updateMetadata(session, description, result);
+      // Las anclas se buscan en lo que escribió el cliente, no en el prompt: el texto de la plantilla podría cumplir
+      // alguna regla y los adjuntos anclarían documentos enteros.
+      const evicted = history.append({ user: prompt.user, result, transcript: description, anchor: detectAnchors(transcript) });
+      // Las dos llamadas extra no dependen la una de la otra y ninguna lanza: van a la vez.
+      const [metadata, summary] = await Promise.all([
+        updateMetadata(session, description, result),
+        evicted.length > 0 ? summarize(session, evicted) : history.summary,
+      ]);
+      session.metadata = metadata;
+      history.summary = summary;
       return { result, promptVersion: prompt.version, cached };
     },
 

@@ -12,7 +12,7 @@ import { InputGuardrailViolation } from "../guardrails/input.ts";
 import { log } from "../log.ts";
 import { DetailLevel, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
 import type { Estimator } from "../services/llm-service.ts";
-import { ProjectMetadata, type SessionStore } from "../sessions.ts";
+import { AnchorRule, ProjectMetadata, type SessionStore } from "../sessions.ts";
 import { ErrorDetail, fastApiRouter, guardrailResponse, json, llmError, llmErrors, toResponse, ValidationError } from "./estimations.ts";
 
 const MAX_ATTACHMENTS = 5; // ponytail: acota el prompt junto con MAX_ATTACHMENT_CHARS; subirlo si hace falta
@@ -24,7 +24,11 @@ export const SessionState = z
     session_id: z.string(),
     project_metadata: ProjectMetadata,
     turns: z.number().int().openapi({ description: "Turnos en la ventana del historial: los que verá el modelo en el siguiente" }),
-    max_turns: z.number().int().openapi({ description: "SESSION_MAX_TURNS: a partir de ahí se olvidan los más antiguos" }),
+    max_turns: z.number().int().openapi({ description: "SESSION_MAX_TURNS: a partir de ahí los más antiguos salen de la ventana" }),
+    summary: z.string().nullable().openapi({ description: "Resumen acumulado de los turnos normales que salieron de la ventana; null hasta que sale el primero" }),
+    anchors: z.array(z.object({ rules: z.array(AnchorRule) })).openapi({
+      description: "Los turnos anclados que ya salieron de la ventana, en orden, con las reglas que los anclaron: siguen literales en el prompt",
+    }),
   })
   .openapi("SessionState");
 export type SessionState = z.infer<typeof SessionState>;
@@ -62,7 +66,9 @@ const getSessionRoute = createRoute({
   method: "get",
   path: "/sessions/{session_id}",
   tags: ["sessions"],
-  description: "project_metadata (lo que se sabe del proyecto) y cuántos turnos hay en la ventana del historial.",
+  description:
+    "project_metadata (lo que se sabe del proyecto), cuántos turnos hay en la ventana del historial, el resumen de los que salieron y " +
+    "los turnos anclados.",
   request: { params: SessionParams },
   responses: { 200: json(SessionState, "Estado de la sesión"), 404: notFound },
 });
@@ -82,8 +88,9 @@ export function sessionsRouter({
     tags: ["sessions"],
     description:
       "Un turno de la conversación. El texto de los adjuntos se añade a la transcripción tras una línea " +
-      "`--- attachment: <nombre> ---`. El modelo recibe project_metadata en el system y los últimos " +
-      "SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata. Solo el primer turno, que aún no " +
+      "`--- attachment: <nombre> ---`. El modelo recibe project_metadata y el resumen en el system, los turnos " +
+      "anclados y los últimos SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata y, si un turno " +
+      "normal salió de la ventana, otro lo integra en el resumen. Solo el primer turno, que aún no " +
       "depende de la conversación, puede salir de la caché exacta o de la semántica (`cached`).",
     // ponytail: respuesta JSON de una vez; pasar a SSE como /estimate/stream cuando el cliente quiera ver los parciales.
     middleware: [
@@ -118,7 +125,17 @@ export function sessionsRouter({
       const session = store.get(c.req.valid("param").session_id);
       if (!session) return c.json({ detail: "La sesión no existe" }, 404);
       const { id, metadata, history } = session;
-      return c.json({ session_id: id, project_metadata: metadata, turns: history.turns.length, max_turns: history.maxTurns }, 200);
+      return c.json(
+        {
+          session_id: id,
+          project_metadata: metadata,
+          turns: history.turns.length,
+          max_turns: history.maxTurns,
+          summary: history.summary,
+          anchors: history.anchors.map(({ anchor }) => ({ rules: [...anchor] })),
+        },
+        200,
+      );
     })
     .openapi(estimateRoute, async (c) => {
       const session = store.get(c.req.valid("param").session_id);
