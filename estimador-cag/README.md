@@ -17,6 +17,8 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/config.ts` | Lee y valida el entorno con zod |
 | `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResult` (con sus reglas de negocio), `EstimationResponse`, `PromptPreview` y sus enums |
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
+| `app/guardrails/input.ts` | `checkInput`: rechaza datos personales, instrucciones para el modelo y lo que marque la moderación de OpenAI |
+| `app/guardrails/output.ts` | `enforceScope`: una respuesta fuera de alcance se queda sin fases ni importes |
 | `app/services/llm-service.ts` | Renderiza el prompt de la versión configurada, caché exact-match del resultado validado y una línea de log JSON por intento |
 | `app/services/structured.ts` | `streamStructured`: emite el objeto parcial mientras llega, valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream(prompt, esquema)`), salida estructurada nativa de cada uno, reintentos del SDK y `withFallback` al proveedor de respaldo |
@@ -57,6 +59,7 @@ Si el proveedor principal no llega a responder, se pasa al de respaldo, como el 
 | `LLM_RETRIES` | `1` | Reintentos del SDK por proveedor (5xx, 429, red y timeout) antes de pasar al siguiente |
 | `LLM_TIMEOUT` | `30` | Segundos por petición |
 | `STRUCTURED_MAX_ATTEMPTS` | `6` | Intentos para que la respuesta cumpla el esquema ([Salida estructurada](#salida-estructurada)) |
+| `OPENAI_MODERATION_API_KEY` | vacío | Clave directa de OpenAI para la moderación ([Guardarraíles](#guardarraíles)). Vacío = sin moderación |
 
 Con solo la clave de OpenRouter: `FALLBACK_PROVIDER=anthropic`, `FALLBACK_MODEL=claude-haiku-5-5`, `ANTHROPIC_API_KEY=<clave de OpenRouter>` y `ANTHROPIC_BASE_URL=https://openrouter.ai/api`.
 
@@ -78,7 +81,7 @@ curl -X POST http://localhost:8000/api/v1/estimate \
 | `output_format` | `phases_table`, `line_items`, `narrative` |
 | `reference_projects` | Opcional (o `null`), hasta 5 `{ name, summary, hours }`: proyectos parecidos ya hechos, para calibrar las horas |
 
-`POST /api/v1/estimate` devuelve `{"result": {…}, "prompt_version": "v3", "cached": null}`. `result` es un `EstimationResult` (ver [Salida estructurada](#salida-estructurada)) y `cached` dice de qué caché salió: `null` (del LLM) o `"exact"`. Modelo, tokens y coste quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, o ninguna respuesta cumple el esquema en `STRUCTURED_MAX_ATTEMPTS` intentos, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI.
+`POST /api/v1/estimate` devuelve `{"result": {…}, "prompt_version": "v3", "cached": null}`. `result` es un `EstimationResult` (ver [Salida estructurada](#salida-estructurada)) y `cached` dice de qué caché salió: `null` (del LLM) o `"exact"`. Modelo, tokens y coste quedan en los logs. Si ningún proveedor llega a responder (ni el principal ni el de respaldo), responde 503 con `{"detail": "Ningún proveedor del LLM disponible: …"}`. Si el LLM se corta a mitad de la respuesta, o ninguna respuesta cumple el esquema en `STRUCTURED_MAX_ATTEMPTS` intentos, 502 con `{"detail": "Error llamando al LLM: …"}`. Si la petición no cumple el esquema, responde 422 con `detail[].loc`, como FastAPI. Si un guardarraíl la rechaza, 400 con `{"detail": {"reason": "pii" | "prompt_injection" | "moderation", "message": "…"}}`; `/estimate/stream` también responde ese 400, antes de abrir el SSE.
 
 `POST /api/v1/estimate/stream` recibe el mismo cuerpo y responde con Server-Sent Events:
 
@@ -113,6 +116,18 @@ Cada proveedor recibe el esquema con su formato nativo: `response_format` (`zodR
 Los `partial` salen de `partialParse`, el parser de JSON incompleto que trae el SDK de OpenAI, aplicado al texto acumulado del intento. Solo se emite un `partial` cuando el objeto cambia.
 
 `output_format` ya no cambia la forma de la respuesta, solo cómo la reparte el modelo y cómo la pinta el formulario: `phases_table` en tabla, `line_items` como partidas y `narrative` con el resumen en párrafos.
+
+## Guardarraíles
+
+Antes de mirar la caché y de llamar al modelo, `checkInput` revisa el texto libre de la petición (la descripción y los proyectos de referencia) en este orden:
+
+1. **Datos personales**, con regex: email, IBAN (con o sin espacios) y teléfono (9 a 13 cifras). No saltan con fechas, versiones (`v2.10.3`), importes (`250.000.000 €`) ni números de 8 cifras.
+2. **Instrucciones para el modelo**, con regex en inglés y en español: "ignore previous instructions", "olvida todo lo anterior", "ahora eres", etiquetas `<system>`…
+3. **Moderación** con `omni-moderation-latest` de OpenAI, si hay `OPENAI_MODERATION_API_KEY`. Si la llamada falla, la petición sigue (fail-open) y queda `moderation_failed` en el log.
+
+Las regex van antes que la moderación para que un dato personal no salga hacia OpenAI. La primera capa que salta rechaza la petición con un 400; no se corrige ni se reintenta.
+
+A la salida, `enforceScope` es un filtro: si `confidence_pct < 30`, el resultado se queda con una sola fase `Not estimated` (1 h, 0 €), aunque el modelo haya devuelto fases con importes. Así no se lee un presupuesto en algo que el propio modelo no sabe estimar.
 
 ## Prompts versionados
 

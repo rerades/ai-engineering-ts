@@ -16,10 +16,16 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     llmRetries: 1,
     llmTimeoutMs: 30_000,
     structuredMaxAttempts: 6,
+    moderationApiKey: undefined,
     appEnv: "development",
     promptVersion: "v3",
     port: 8001,
   });
+});
+
+test("OPENAI_MODERATION_API_KEY es opcional: vacía es no moderar", () => {
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", OPENAI_MODERATION_API_KEY: "" }).moderationApiKey, undefined);
+  assert.equal(parseSettings({ OPENAI_API_KEY: "sk", OPENAI_MODERATION_API_KEY: "sk-mod" }).moderationApiKey, "sk-mod");
 });
 
 test("PROMPT_VERSION tiene que ser una carpeta vN", () => {

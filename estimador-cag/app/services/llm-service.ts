@@ -1,4 +1,6 @@
 import type { Settings } from "../config.ts";
+import { checkInput, type Moderate } from "../guardrails/input.ts";
+import { enforceScope } from "../guardrails/output.ts";
 import { errorMessage, log } from "../log.ts";
 import { PROMPT_VERSIONS, type RenderedPrompt, renderEstimationPrompt } from "../prompts/loader.ts";
 import { type CacheKind, EstimationResult, type EstimationRequest } from "../schemas.ts";
@@ -15,6 +17,11 @@ export type EstimationStreamItem =
 
 /** `version` elige la carpeta de app/prompts/estimation/; sin ella se usa PROMPT_VERSION. */
 export type Estimator = {
+  /**
+   * Los guardarraíles de entrada sobre todo el texto libre de la petición. Lanza InputGuardrailViolation.
+   * Va aparte de generar para que el router pueda responder 400 antes de abrir el SSE.
+   */
+  checkInput(request: EstimationRequest): Promise<void>;
   /** El prompt que recibiría el modelo para esta petición. */
   renderPrompt(request: EstimationRequest, version?: string): RenderedPrompt;
   /** Lo mismo que streamEstimation, pero solo el resultado final. */
@@ -26,7 +33,16 @@ export type Estimator = {
   streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
 };
 
-export function createEstimator({ settings, provider }: { settings: Settings; provider: Provider }): Estimator {
+export function createEstimator({
+  settings,
+  provider,
+  moderate,
+}: {
+  settings: Settings;
+  provider: Provider;
+  /** Sin ella no se modera (no hay OPENAI_MODERATION_API_KEY). */
+  moderate?: Moderate;
+}): Estimator {
   if (!PROMPT_VERSIONS.includes(settings.promptVersion)) {
     throw new Error(`PROMPT_VERSION=${settings.promptVersion} no existe; versiones: ${PROMPT_VERSIONS.join(", ")}`);
   }
@@ -81,8 +97,9 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
           yield { kind: "retry", attempt: event.attempt, maxAttempts: event.maxAttempts, errors: event.errors };
         } else {
           logAttempt(event.attempts, true, event.completion);
-          cache.set(key, event.value);
-          yield { kind: "done", estimation: { result: event.value, promptVersion: prompt.version, cached: null } };
+          const result = enforceScope(event.value);
+          cache.set(key, result);
+          yield { kind: "done", estimation: { result, promptVersion: prompt.version, cached: null } };
         }
       }
     } catch (error) {
@@ -94,6 +111,11 @@ export function createEstimator({ settings, provider }: { settings: Settings; pr
 
   return {
     renderPrompt,
+
+    // La descripción y el texto de los proyectos de referencia: los dos acaban en el prompt.
+    checkInput: ({ description, reference_projects }) =>
+      checkInput([description, ...(reference_projects ?? []).flatMap(({ name, summary }) => [name, summary])].join("\n"), moderate),
+
     streamEstimation,
 
     async generateEstimation(request, version) {

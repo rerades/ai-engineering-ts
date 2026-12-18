@@ -387,7 +387,7 @@
 
 <section id="s4"><div class="cols">
   <div>
-    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho; de la clase, salida estructurada, streaming parcial y fallback (faltan guardrails y caché semántica)</p>
+    <p class="date">Sesión 4, 15 de diciembre. Ejercicio previo hecho; de la clase, salida estructurada, streaming parcial, fallback y guardrails (falta la caché semántica)</p>
     <h2>El prompt sale del código y el usuario deja de escribirlo</h2>
     <p class="lead">Hasta la sesión 3, el usuario escribía lo que quería y el prompt era un texto dentro de <code>llm-service.ts</code>. Ahora un formulario produce cuatro campos con tipo, y el prompt vive en plantillas con versión que se rellenan con esos campos.</p>
 
@@ -498,12 +498,22 @@
     <h3>Si un proveedor cae, responde otro</h3>
     <p>Esto quedó pendiente de la sesión 3. <a href="https://github.com/rerades/ai-engineering-ts/blob/28366e3/estimador-cag/app/services/providers.ts#L168-L197"><code>withFallback</code></a> prueba el principal y, si falla antes del primer trozo (un 500, un 429, la red o el timeout, ya con los reintentos del SDK), pasa al de respaldo. Si fallan los dos, 503: el servicio no está. Si el principal se corta a mitad, no cambia: el cliente ya ha recibido parte de la respuesta y mezclar dos no tiene arreglo, así que es un 502. En una prueba real con un modelo principal que no existe, OpenRouter respondió 400 y la estimación la sirvió Haiku por 0,0006 $.</p>
 
+    <h3>Rechazar antes de estimar</h3>
+    <p>Los guardrails de entrada miran la petición antes que la caché y que el modelo. <a href="https://github.com/rerades/ai-engineering-ts/blob/3c2a6d8/estimador-cag/app/guardrails/input.ts#L52-L80"><code>checkInput</code></a> pasa tres filtros, y el primero que salta corta con un 400 que dice por qué (<code>pii</code>, <code>prompt_injection</code> o <code>moderation</code>). En el stream, ese 400 sale antes de abrir el SSE: después ya se habría respondido 200.</p>
+    <ol>
+      <li><strong>Datos personales</strong>, con expresiones regulares: email, IBAN y teléfono.</li>
+      <li><strong>Instrucciones metidas en el texto</strong> ("ignore previous instructions", "olvida todo lo anterior", una etiqueta <code>&lt;system&gt;</code>…), también con expresiones regulares.</li>
+      <li><strong>Moderación</strong> con la API de OpenAI, que es gratuita. OpenRouter no la tiene, así que lleva su propia clave. Si no responde, la petición sigue (<em>fail-open</em>): un filtro caído no debe tumbar el servicio.</li>
+    </ol>
+    <p>El orden importa: las expresiones regulares van primero para que un email no llegue a salir hacia OpenAI. Lo difícil de una expresión regular no es que salte, sino que no salte cuando no toca. Los tests comprueban sobre todo eso: una fecha, una versión <code>v2.10.3</code> o un importe de <code>250.000.000 €</code> no son un teléfono.</p>
+    <p>A la salida, <a href="https://github.com/rerades/ai-engineering-ts/blob/3c2a6d8/estimador-cag/app/guardrails/output.ts#L18-L26"><code>enforceScope</code></a> es un filtro, no un error. Si la confianza baja de 30, el resultado se queda con una sola fase "Not estimated" de 0 €, aunque el modelo haya devuelto fases con importes. En una prueba real, una receta de paella volvió con confianza 10 y sin presupuesto.</p>
+
     <h3>Lo que queda de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Idea</th><th>Estado</th></tr></thead>
       <tbody>
         <tr><th>Salida estructurada</th><td>Hecha: JSON validado, reintentos con el error y streaming parcial.</td></tr>
-        <tr><th>Guardrails</th><td>Pendiente. Datos personales y prompt injection por expresiones regulares, moderación de OpenAI y un filtro de salida.</td></tr>
+        <tr><th>Guardrails</th><td>Hechos: datos personales, injection y moderación a la entrada; el filtro de fuera de alcance a la salida.</td></tr>
         <tr><th>Caché semántica</th><td>Pendiente. Redis Stack con búsqueda vectorial, para reconocer peticiones con el mismo significado aunque cambien las palabras.</td></tr>
       </tbody></table></div>
     <p>Una forma correcta no garantiza un contenido correcto. Si pides estimar la reforma de un baño, el modelo puede devolver un JSON perfecto con fases de diseño, desarrollo y QA. El esquema comprueba la forma; los guardrails, el contenido.</p>
@@ -519,6 +529,8 @@
         <tr><th>Reintentos de validación</th><td>Instructor con <code>max_retries</code>.</td><td>Un bucle propio de unas 50 líneas que hace lo mismo y además emite los parciales.</td></tr>
         <tr><th>Streaming</th><td>Se quita: con JSON no hay texto que enseñar.</td><td>Se mantiene, con el JSON parcial.</td></tr>
         <tr><th>Fallback</th><td>El Router de LiteLLM, que la ruta estructurada se salta.</td><td><code>withFallback</code>, también en la ruta estructurada.</td></tr>
+        <tr><th>Orden de los guardrails</th><td>Moderación, injection y datos personales.</td><td>Datos personales primero, para que no salgan hacia la moderación.</td></tr>
+        <tr><th>Idioma de los patrones</th><td>Solo inglés.</td><td>Inglés y español, que es el idioma del formulario. También se revisan los proyectos de referencia, no solo la descripción.</td></tr>
       </tbody></table></div>
 
     <h3>Compruébalo</h3>
@@ -532,6 +544,8 @@
       <p>El esquema del proveedor dice qué campos hay y de qué tipo. No puede decir que <code>total_hours</code> sea la suma de las horas de las fases: eso cruza campos, y solo lo comprueba el código.</p></details>
     <details><summary>¿Por qué el fallback solo cambia de proveedor antes del primer trozo?</summary>
       <p>Después, el cliente ya tiene parte de la respuesta del primero. Si el segundo empezara de cero, saldría una mezcla de dos respuestas. Antes del primer trozo, cambiar no se nota.</p></details>
+    <details><summary>Si la moderación no responde, la petición sigue. ¿No es un agujero?</summary>
+      <p>Es una decisión: el servicio no depende de que OpenAI responda, y los otros dos filtros siguen activos. El fallo queda en el log (<code>moderation_failed</code>), así que se nota si pasa a menudo.</p></details>
   </div>
   <aside class="map" data-session="4"></aside>
 </div></section>
@@ -549,7 +563,7 @@
   // Mapa: piezas en el orden en que las recorre una petición. `from` es la sesión en que
   // aparecen y `until` la última en que siguen. Para una sesión nueva, añade aquí sus piezas.
   // Los enlaces apuntan al commit con el código de cada sesión. `todo` marca lo que aún no está construido.
-  const commitFor = (session) => (session >= 4 ? "28366e3" : "b2e489d");
+  const commitFor = (session) => (session >= 4 ? "3c2a6d8" : "b2e489d");
   const codeUrl = (session, file) => `https://github.com/rerades/ai-engineering-ts/blob/${commitFor(session)}/estimador-cag/app/${file}`;
   const PIECES = [
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
@@ -557,7 +571,7 @@
     { name: "Formulario", text: "Cuatro campos con tipo, el mismo esquema que el servidor", file: "static/client.ts", from: 4 },
     { name: "Algo que estima", text: "Aún no existe", from: 0, until: 0 },
     { name: "Router", text: "Comprueba la petición", file: "routers/estimations.ts", from: 2 },
-    { name: "Guardrails de entrada", text: "Rechazan lo que no se debe estimar", from: 4, todo: true },
+    { name: "Guardrails de entrada", text: "Datos personales, injection y moderación: 400 antes de llamar al modelo", file: "guardrails/input.ts", from: 4 },
     { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4 },
     { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí", file: "services/llm-service.ts", from: 3 },
     { name: "Caché semántica", text: "También acierta con textos parecidos", from: 4, todo: true },
@@ -566,6 +580,7 @@
     { name: "Proveedor", text: "OpenAI o Anthropic, con la misma interfaz y, desde la sesión 4, uno de respaldo", file: "services/providers.ts", from: 3 },
     { name: "Modelo", text: "Lee el texto y escribe la respuesta", from: 1 },
     { name: "Validación", text: "Esquema zod con las sumas; si no valida, el modelo reintenta con el error", file: "services/structured.ts", from: 4 },
+    { name: "Filtro de salida", text: "Fuera de alcance: sin fases ni importes", file: "guardrails/output.ts", from: 4 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];
