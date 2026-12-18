@@ -198,7 +198,7 @@ export class ConversationHistory {
 
   /**
    * Lo que recibe el proveedor: el system, los turnos anclados, los de la ventana y el mensaje actual. Todo son
-   * parejas user/assistant, así que los roles alternan. El resumen no va aquí: va en el system (prompt v5).
+   * parejas user/assistant, así que los roles alternan. El resumen no va aquí: va en el system (prompt v5 y siguientes).
    */
   toChatPrompt(system: string, user: string): ChatPrompt {
     return {

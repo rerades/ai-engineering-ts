@@ -38,7 +38,7 @@ const PII: [label: string, pattern: RegExp][] = [
 // Etiquetas de rol y las que usan nuestras plantillas para delimitar el texto del usuario: cerrarlas es
 // salirse del bloque. tests/guardrails.test.ts falla si una plantilla usa una etiqueta que no está aquí.
 // Las de HTML (<form>, <div>…) no saltan: una descripción de una web puede nombrarlas.
-const TAGS = "system|assistant|user|developer|tool|instructions?|prompt|project_description|descripcion|proyectos_referencia|output_schema|project_metadata|metadatos_anteriores|texto_del_cliente|estimacion_respondida|resumen_conversacion|resumen_anterior|turnos_que_salen|turno";
+const TAGS = "system|assistant|user|developer|tool|instructions?|prompt|project_description|descripcion|proyectos_referencia|output_schema|project_metadata|metadatos_anteriores|texto_del_cliente|estimacion_respondida|resumen_conversacion|resumen_anterior|turnos_que_salen|turno|audience";
 
 const INJECTION: RegExp[] = [
   // Una de las palabras de "olvida lo que te han dicho" seguida, en la misma frase, de a qué se refiere.
