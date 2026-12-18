@@ -13,61 +13,63 @@
     aside h2 { font-size: 1.15rem; margin: .2rem 0; }
     aside h3 { font-size: .95rem; margin: 1.2rem 0 .4rem; }
     .caption { color: #666; font-size: .85rem; }
-    pre { white-space: pre-wrap; background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: .6rem; font-size: .78rem; max-height: 16rem; overflow-y: auto; }
-    details { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: .4rem .6rem; margin: .4rem 0; font-size: .85rem; }
-    summary { cursor: pointer; }
+    dl { margin: 0; font-size: .9rem; }
+    dl div { margin: .4rem 0; }
+    dt { color: #666; font-size: .8rem; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    #history { font-size: 1.15rem; font-weight: 500; }
     #metrics { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
     .metric { display: flex; flex-direction: column; }
     .metric span { color: #666; font-size: .8rem; }
     .metric strong { font-size: 1.15rem; font-weight: 500; overflow-wrap: anywhere; }
+    #thread { display: flex; flex-direction: column; gap: .8rem; margin-bottom: 1.2rem; }
+    .user { align-self: flex-end; max-width: 85%; background: #e8f0fe; border-radius: 8px; padding: .2rem 1rem; white-space: pre-wrap; }
+    .assistant { padding: .2rem 1rem; border-radius: 8px; background: #f6f6f6; overflow-x: auto; }
+    .assistant table { border-collapse: collapse; }
+    .assistant th, .assistant td { border: 1px solid #ccc; padding: .3rem .6rem; text-align: left; vertical-align: top; }
+    .assistant.error { color: #b00020; white-space: pre-wrap; padding: .8rem 1rem; }
+    .warning { color: #8a5300; background: #fff4e0; border-radius: 6px; padding: .4rem .6rem; }
     form { display: grid; gap: .8rem; }
     label { display: grid; gap: .3rem; font-weight: 500; }
     .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: .8rem; }
     select { font: inherit; padding: .4rem; }
-    #result { margin-top: 1.2rem; padding: .2rem 1rem; border-radius: 8px; background: #f6f6f6; overflow-x: auto; }
-    #result:empty { display: none; }
-    #result table { border-collapse: collapse; }
-    #result th, #result td { border: 1px solid #ccc; padding: .3rem .6rem; text-align: left; vertical-align: top; }
-    #result.error { color: #b00020; white-space: pre-wrap; padding: .8rem 1rem; }
-    #result .warning { color: #8a5300; background: #fff4e0; border-radius: 6px; padding: .4rem .6rem; }
-    textarea { width: 100%; height: 160px; font: inherit; padding: .6rem; font-weight: normal; }
+    textarea { width: 100%; height: 140px; font: inherit; padding: .6rem; font-weight: normal; }
     button { justify-self: start; padding: .6rem 1.2rem; font: inherit; cursor: pointer; background: #ff4b4b; color: #fff; border: 0; border-radius: 6px; }
+    button.secondary { background: #fff; color: #222; border: 1px solid #ccc; margin-top: 1rem; }
     button:disabled { cursor: wait; opacity: .6; }
     @media (max-width: 800px) { body, .row { grid-template-columns: 1fr; } aside { position: static; max-height: none; border-right: 0; } }
   </style>
 </head>
 <body>
   <aside>
-    <h2>Prompt enviado</h2>
-    <p class="caption">Lo que recibe el modelo con los datos del formulario, renderizado desde <code>app/prompts/</code>.</p>
-    <details open>
-      <summary>User</summary>
-      <pre id="prompt-user">Aún no has estimado nada.</pre>
-    </details>
-    <details>
-      <summary>System (instrucciones, formato, detalle y ejemplos)</summary>
-      <pre id="prompt-system"></pre>
-    </details>
+    <h2>Memoria del proyecto</h2>
+    <p class="caption">project_metadata: los hechos que otro LLM extrae de cada turno. No caducan y van en el system de cada llamada.</p>
+    <dl id="memory"></dl>
+    <h3>Historial</h3>
+    <p class="caption">Turnos que verá el modelo en el siguiente. Al llegar al máximo se olvidan los más antiguos; la memoria no.</p>
+    <p id="history">—</p>
     <hr>
     <h3>Última llamada</h3>
-    <div id="metrics"><p class="caption">Aún no hay llamadas en esta sesión.</p></div>
+    <div id="metrics"><p class="caption">Aún no hay llamadas en esta conversación.</p></div>
+    <button id="new-session" class="secondary" type="button">Nueva conversación</button>
   </aside>
 
   <main>
     <h1>📋 Estimador de proyectos de software</h1>
-    <p class="caption">Describe el proyecto, elige el tipo, el nivel de detalle y el formato, y recibe una estimación de esfuerzo.</p>
+    <p class="caption">Cuenta el proyecto y afínalo turno a turno: añade requisitos, cambia el alcance o adjunta documentos (.pdf, .docx).</p>
+    <div id="thread" aria-live="polite"></div>
     <form id="form">
-      <label>Descripción del proyecto
-        <textarea name="description" required minlength="20" maxlength="2000" placeholder="Qué necesita el cliente, para quién y con qué restricciones…"></textarea>
+      <label>Transcripción o mensaje del cliente
+        <textarea name="transcript" required minlength="20" maxlength="20000" placeholder="Qué necesita el cliente, para quién y con qué restricciones… o qué cambia respecto a lo anterior"></textarea>
       </label>
+      <label>Adjuntos <input type="file" name="attachments" multiple accept=".pdf,.docx"></label>
       <div class="row">
         <label>Tipo de proyecto <select name="project_type" required></select></label>
         <label>Nivel de detalle <select name="detail_level" required></select></label>
         <label>Formato de salida <select name="output_format" required></select></label>
       </div>
-      <button id="submit" type="submit">Estimar</button>
+      <button id="submit" type="submit">Enviar</button>
     </form>
-    <div id="result" aria-live="polite"></div>
   </main>
 
   <script type="module" src="/client.js"></script>

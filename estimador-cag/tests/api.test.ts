@@ -169,7 +169,7 @@ test("GET /client.js sirve el cliente sin tipos", async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/javascript/);
   const code = await response.text();
-  assert.ok(code.includes("readRequest()"), "es el cliente");
+  assert.ok(code.includes("startSession()"), "es el cliente");
   assert.ok(!/import type|satisfies Record/.test(code), "no quedan tipos");
 });
 

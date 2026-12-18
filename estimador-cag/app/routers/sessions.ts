@@ -27,6 +27,7 @@ export const SessionState = z
     max_turns: z.number().int().openapi({ description: "SESSION_MAX_TURNS: a partir de ahí se olvidan los más antiguos" }),
   })
   .openapi("SessionState");
+export type SessionState = z.infer<typeof SessionState>;
 
 // Con un solo fichero el validador da un File, con varios un array. Un <input type=file> sin nada elegido
 // manda una parte sin nombre de fichero, que llega como "": no es un adjunto.
