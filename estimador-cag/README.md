@@ -20,7 +20,7 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/schemas.ts` | Contrato cliente ↔ servicio (zod): `EstimationRequest`, `EstimationResult` (con sus reglas de negocio), `EstimationResponse`, `PromptPreview` y sus enums |
 | `app/routers/estimations.ts` | `POST /estimate`, `POST /estimate/stream` (SSE) y `POST /prompt` |
 | `app/routers/sessions.ts` | `POST /sessions`, `GET /sessions/{id}` y `POST /sessions/{id}/estimate` (multipart, con adjuntos) |
-| `app/sessions.ts` | `ProjectMetadata` y su fusión, `ConversationHistory` (ventana de turnos) y `SessionStore` (en memoria) |
+| `app/sessions.ts` | `ProjectMetadata` y su fusión, `detectAnchors` (la tabla de reglas de anclaje), `ConversationHistory` (ventana, turnos anclados y resumen) y `SessionStore` (en memoria) |
 | `app/attachments.ts` | Texto de los adjuntos `.pdf` (unpdf) y `.docx` (mammoth), y cómo se añade a la transcripción |
 | `app/guardrails/input.ts` | `checkInput`: rechaza datos personales, instrucciones para el modelo y lo que marque la moderación de OpenAI |
 | `app/guardrails/output.ts` | `enforceScope`: una respuesta fuera de alcance se queda sin fases ni importes |
@@ -32,7 +32,8 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
 | `app/prompts/metadata_extraction/v1/` | El prompt del extractor de `project_metadata` |
-| `app/static/index.html` | La conversación, la memoria del proyecto, los turnos del historial y métricas de la última llamada |
+| `app/prompts/conversation_summary/v1/` | El prompt del resumidor de los turnos que salen de la ventana |
+| `app/static/index.html` | La conversación, la memoria del proyecto, el historial (ventana, turnos anclados y resumen) y métricas de la última llamada |
 | `app/static/client.ts` | Lógica de la conversación, tipada con el contrato del servicio. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
 | `scripts/calibrate-semantic.ts` | Matriz de similitud de unas descripciones con el modelo de embeddings real, para elegir `SEMANTIC_CACHE_THRESHOLD` |
 | `docker-compose.yml` | Solo Redis Stack, para las cachés. La app se arranca fuera |
@@ -118,22 +119,56 @@ curl http://localhost:8000/api/v1/sessions/$ID/estimate \
   --form-string "transcript=Proyecto Faro: una app en React Native con Firebase para reservar amarres" \
   --form-string project_type=mobile_app --form-string detail_level=medium --form-string output_format=phases_table \
   -F "attachments=@requisitos.pdf"
-curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata, turns, max_turns}
+curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata, turns, max_turns, summary, anchors}
 ```
 
 | Ruta | Qué hace |
 |---|---|
 | `POST /api/v1/sessions` | 201 `{"session_id": "…"}`: una sesión sin historial ni metadatos |
-| `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`) y `max_turns`. 404 si no existe |
-| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate` y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v4"`. `cached` solo puede no ser `null` en el primer turno |
+| `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`), `max_turns`, el resumen (`summary`, null hasta que sale el primer turno normal) y los turnos anclados que ya salieron (`anchors: [{"rules": ["nda", "budget_locked"]}]`). 404 si no existe |
+| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate` y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v5"`. `cached` solo puede no ser `null` en el primer turno |
 
 Errores del turno: 404 si la sesión no existe (las sesiones viven en memoria y se pierden al reiniciar), 400 si salta un guardarraíl (también por el texto de un adjunto), 413 si la petición pasa de `MAX_UPLOAD_MB`, 415 si un adjunto no es `.pdf` ni `.docx`, 422 si el formulario no cumple el esquema o un adjunto no se puede leer (`loc: ["body", "attachments", i]`), y 502/503 como `/estimate`. Responde JSON de una vez, sin SSE.
 
-Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, renderiza `v4` con el `project_metadata` actual, llama al modelo con ese system, los turnos de la ventana y el mensaje nuevo, aplica `enforceScope`, guarda el turno y pide a un segundo LLM los hechos nuevos. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
+Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, renderiza `v5` con el `project_metadata` y el resumen actuales, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
 
-**Historial y memoria.** El historial es lo que se dijo: los últimos `SESSION_MAX_TURNS` turnos, literales, en `messages`. La memoria (`project_metadata`) es lo que se sabe: nombre del proyecto, tamaño del equipo, tecnologías y alcance acordado, en el system de cada llamada. El historial se olvida; la memoria no.
+**Tres memorias y un historial.** Lo que recuerda una sesión está en cuatro sitios, y cada uno va a una parte del prompt:
 
-**Ventana deslizante.** Se guarda por turnos (user + assistant), así que recortar nunca deja un assistant sin su user. Lo que sale de la ventana se olvida entero: un matiz del primer turno que el extractor no recogió en `project_metadata` desaparece al séptimo. Y la ventana cuenta turnos, no tokens: seis turnos con adjuntos de 20.000 caracteres pesan mucho. Si las conversaciones se alargan o se pierden detalles que importan, el siguiente paso es resumir lo que sale de la ventana (o un híbrido: resumen de lo antiguo y literal lo reciente).
+| Qué | Contenido | Dónde va | Caduca |
+|---|---|---|---|
+| Ventana | Los últimos `SESSION_MAX_TURNS` turnos, literales | `messages`, al final | Sí: el más antiguo sale al entrar uno nuevo |
+| Turnos anclados | Los turnos con un compromiso firme que ya salieron de la ventana, literales y en orden | `messages`, al principio | Nunca |
+| Resumen | Un texto que otro LLM rehace con los turnos normales que salen | El system, en `<resumen_conversacion>` | Se reescribe en cada pasada |
+| `project_metadata` | Nombre, equipo, tecnologías y alcance, extraídos de cada turno | El system, en `<project_metadata>` | Nunca (lo nuevo sustituye a lo anterior) |
+
+**Ventana.** Se guarda por turnos (user + assistant), así que recortar nunca deja un assistant sin su user. `ConversationHistory.append` no llama a ningún LLM: añade el turno, pasa a los anclados los que salen anclados y devuelve los demás, que el servicio manda al resumidor. La ventana cuenta turnos, no tokens: seis turnos con adjuntos de 20.000 caracteres pesan mucho.
+
+**Turnos anclados.** Un turno se ancla cuando el cliente escribe un compromiso que no se puede olvidar ni parafrasear. Se decide una vez, al crear el turno, con `detectAnchors` sobre lo que escribió el cliente: no sobre el prompt renderizado (el propio system de `v5` cumple `signed_contract` y `budget_locked`) ni sobre los adjuntos (un contrato adjunto anclaría 20.000 caracteres para siempre). Es una tabla de regex en español y en inglés:
+
+| Regla | Ejemplos que anclan |
+|---|---|
+| `nda` | "hemos firmado el NDA", "el acuerdo de confidencialidad ya está firmado", "bajo NDA", "we signed the NDA" |
+| `signed_contract` | "firmamos el contrato", "el SOW está firmado", "we countersigned the MSA" |
+| `scope_frozen` | "el alcance queda cerrado", "hemos congelado el alcance", "scope is frozen" |
+| `budget_locked` | "el presupuesto está cerrado", "un tope de 45.000 €", "budget is locked" |
+| `compliance` | RGPD, GDPR, LOPDGDD, HIPAA, PCI-DSS, ISO 27001, ENS |
+| `deadline_hard` | "la fecha límite es inamovible", "tiene que salir antes del 1 de junio", "hard deadline" |
+| `explicit_commitment` | "nos comprometimos a", "el cliente aceptó", "we agreed to" |
+
+Las reglas exigen el verbo del compromiso ("firmado el NDA", no "NDA") y una negación en las tres palabras anteriores de la misma frase descarta la coincidencia: "todavía no hemos firmado el NDA", "we haven't signed the contract" o "no aplica el RGPD" no anclan. Es conservador a propósito, porque los dos errores no cuestan lo mismo. Un falso positivo engorda el prompt en cada turno, para siempre. Un falso negativo solo manda el turno al resumen, donde el compromiso queda parafraseado. A cambio se escapan las paráfrasis ("ya tenemos el papel de confidencialidad") y una negación más lejana o doble. Los anclados no salen nunca: con muchos, el prompt crece sin tope (el siguiente paso sería limitarlos o contar tokens).
+
+**Resumen.** Cuando un turno normal sale de la ventana, `conversation_summary/v1` recibe el resumen anterior y ese turno: lo que escribió el cliente (con los adjuntos) y lo esencial de la estimación (resumen, totales y equipo), no el prompt renderizado ni el JSON entero. Devuelve `{summary}`, que sustituye al anterior: hay un solo resumen por sesión, no una cadena. Integra los hechos duraderos, cuenta los cambios ("el cliente quitó el panel web"), deja solo la última estimación, y si dos turnos se contradicen vale el posterior. Son hasta 12 frases en tercera persona y en español. Va en el system de `v5`, junto a `<project_metadata>`: es memoria, no historial. En la versión Python el resumen es un mensaje `user` sintético al principio de `messages`, y como el primer turno (anclado o de la ventana) también empieza por `user`, quedan dos `user` seguidos, que rompe la alternancia que exigen los proveedores. En el system no hay ese problema.
+
+Cuesta una llamada más, solo en los turnos en que sale un turno normal, con el mismo proveedor y modelo. En una prueba en vivo con `gpt-4o-mini` y `SESSION_MAX_TURNS=2` fueron 540-733 tokens de entrada, unos 0,0002 $ y 5-7 s por pasada. Va en paralelo con el extractor de `project_metadata` (2-3 s), así que el turno espera al más lento: unos 3 s más (12-14 s los turnos con resumen, 9-11 s los demás, con un solo modelo y pocas muestras). El resumen se quedó entre 600 y 850 caracteres. Si el resumidor falla o no valida en 2 intentos, queda `summary_failed` en el log (con `lost_turns`), el turno responde igual y se queda el resumen anterior: el detalle de los turnos que salieron se pierde, porque ya no están en la ventana ni en el resumen. Lo que el extractor ya llevó a `project_metadata` sigue ahí.
+
+El orden entre el resumen y los anclados se pierde: los dos son anteriores a la ventana, pero el modelo no sabe cuál va antes. `v5` le dice que respete los anclados y que, ante una contradicción, valga lo más reciente. Si un turno resumido cambia un compromiso anclado ("subimos el tope a 40.000 €"), el resumen cuenta el cambio, pero el anclado sigue en el prompt.
+
+**Diferencias con la versión Python de la clase.** La idea es la misma (ventana, anclados literales y un resumen acumulado de lo demás), pero cambian cuatro cosas:
+
+- Python busca anclas al expulsar el turno y sobre el mensaje `user`, que es el prompt renderizado. Aquí se buscan una vez, al crear el turno, sobre lo que escribió el cliente.
+- Python tiene un clasificador LLM opcional para las anclas. Aquí no: costaría una llamada por turno.
+- Python manda el resumen como mensaje `user` sintético. Aquí va en el system (`v5`).
+- Python le pasa al resumidor los mensajes enteros, con el JSON de la estimación. Aquí recibe la transcripción y lo esencial de la estimación.
 
 **`project_metadata` con un LLM.** Tras cada turno, `metadata_extraction/v1` recibe los hechos anteriores, la transcripción y la estimación, y devuelve solo lo nuevo. Se fusiona: lo que no es null sustituye a lo anterior y las tecnologías se acumulan sin repetir. Con regex se sacarían las tecnologías de una lista cerrada, pero no un nombre de proyecto dicho de cualquier manera ni un alcance que cambia ("quitamos las notificaciones"). Cuesta una llamada más por turno, con el mismo proveedor y modelo (unos 2-3 s y 0,0002 $ con `gpt-4o-mini`, frente a 0,0004-0,0007 $ de la estimación). Si el extractor falla o no valida en 2 intentos, queda `metadata_extraction_failed` en el log y el turno responde igual, con los metadatos de antes.
 
@@ -141,11 +176,11 @@ Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sob
 
 | Variable | Defecto | Qué hace |
 |---|---|---|
-| `SESSION_MAX_TURNS` | `6` | Turnos de la ventana del historial |
+| `SESSION_MAX_TURNS` | `6` | Turnos de la ventana del historial; los que salen van a los anclados o al resumen |
 | `MAX_ATTACHMENT_CHARS` | `20000` | Caracteres de cada adjunto que entran al prompt |
 | `MAX_UPLOAD_MB` | `10` | Tamaño máximo de la petición de un turno (413) |
 
-El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`: recargar la pestaña la retoma si el servidor aún la tiene. El panel lateral enseña la memoria y los turnos de la ventana; "Nueva conversación" empieza otra.
+El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`: recargar la pestaña la retoma si el servidor aún la tiene. El panel lateral enseña la memoria, los turnos de la ventana, los turnos anclados (con el motivo) y el resumen; "Nueva conversación" empieza otra.
 
 ## Salida estructurada
 
@@ -184,14 +219,15 @@ Si el modelo se niega a responder (`refusal`), cuenta como un intento fallido: s
 
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v4`, la primera con `<project_metadata>`.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v5`, la primera con `<project_metadata>` y `<resumen_conversacion>`.
 
 | Versión | Qué cambia |
 |---|---|
 | `v1` | Base |
 | `v2` | Una regla para cuadrar los números: sumar las partidas antes del total y cerrar la tabla por fases con una fila **Total** |
 | `v3` | Responde con el JSON de [Salida estructurada](#salida-estructurada): un bloque `<output_schema>` con cada campo y sus reglas, en vez de Markdown |
-| `v4` | El bloque `<project_metadata>` con los hechos de la sesión, que el modelo trata como establecidos. Es la versión de los turnos de una sesión; fuera de ellas el bloque va vacío |
+| `v4` | El bloque `<project_metadata>` con los hechos de la sesión, que el modelo trata como establecidos. Fuera de una sesión el bloque va vacío |
+| `v5` | El bloque `<resumen_conversacion>` con el resumen de los turnos que salieron de la ventana, y que los turnos anclados se respetan. Es la versión de los turnos de una sesión; fuera de ellas el bloque va vacío |
 
 Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`. `v1` y `v2` piden Markdown, así que con la salida estructurada su respuesta suele acabar en 502: quedan publicadas como historia y para el A/B de la sesión 4.
 
@@ -249,8 +285,9 @@ Al publicar otra versión del prompt o cambiar de modelo, los buckets viejos se 
 **Sesiones: solo el primer turno.** Sin historial ni `project_metadata`, el modelo recibiría lo mismo que con `/estimate`: un system y un solo mensaje. La respuesta depende solo del formulario, así que el primer turno puede salir de las dos cachés.
 
 - Se embebe la transcripción; los adjuntos van al bucket por hash, como los proyectos de referencia.
-- El bucket lleva `v4`, así que nunca se mezcla con `/estimate` (`v3`).
-- Lo que sale de la caché entra al historial y pasa por el extractor de `project_metadata` como cualquier respuesta: esa llamada sí se hace.
+- El bucket lleva `v5`, así que nunca se mezcla con `/estimate` (`v3`).
+- En el primer turno la ventana está vacía, y como nunca se vacía una vez llena, tampoco hay turnos anclados ni resumen.
+- Lo que sale de la caché entra al historial (y se mira si ancla) y pasa por el extractor de `project_metadata` como cualquier respuesta: esa llamada sí se hace.
 - Desde el segundo turno la respuesta depende de la conversación: sin caché.
 
 | Variable | Defecto | Qué hace |
