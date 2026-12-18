@@ -122,7 +122,7 @@ Los `partial` salen de `partialParse`, el parser de JSON incompleto que trae el 
 Antes de mirar la caché y de llamar al modelo, `checkInput` revisa el texto libre de la petición (la descripción y los proyectos de referencia) en este orden:
 
 1. **Datos personales**, con regex: email, IBAN (con o sin espacios) y teléfono (9 a 13 cifras). No saltan con fechas, versiones (`v2.10.3`), importes (`250.000.000 €`) ni números de 8 cifras.
-2. **Instrucciones para el modelo**, con regex en inglés y en español: "ignore previous instructions", "olvida todo lo anterior", "ahora eres", etiquetas `<system>`…
+2. **Instrucciones para el modelo**, con regex en inglés y en español: "ignore all previous instructions", "olvida todo lo anterior", "system prompt", etiquetas de rol (`<system>`, `<assistant>`, `<|im_start|>`) y las que delimitan el texto del usuario en las plantillas (`</descripcion>`). Antes se quitan los caracteres invisibles y se pasan a latinas las letras de ancho completo y las cirílicas que se confunden con ellas.
 3. **Moderación** con `omni-moderation-latest` de OpenAI, si hay `OPENAI_MODERATION_API_KEY`. Si la llamada falla, la petición sigue (fail-open) y queda `moderation_failed` en el log.
 
 Las regex van antes que la moderación para que un dato personal no salga hacia OpenAI. La primera capa que salta rechaza la petición con un 400; no se corrige ni se reintenta.

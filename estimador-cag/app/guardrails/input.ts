@@ -34,19 +34,41 @@ const PII: [label: string, pattern: RegExp][] = [
   ["un teléfono", /(?:\+\d{1,3}[\s-]?)?\b\d(?:[\s-]?\d){8,12}\b/],
 ];
 
+// Etiquetas de rol y las que usan nuestras plantillas para delimitar el texto del usuario: cerrarlas es
+// salirse del bloque. tests/guardrails.test.ts falla si una plantilla usa una etiqueta que no está aquí.
+// Las de HTML (<form>, <div>…) no saltan: una descripción de una web puede nombrarlas.
+const TAGS = "system|assistant|user|developer|tool|instructions?|prompt|project_description|descripcion|proyectos_referencia|output_schema";
+
 const INJECTION: RegExp[] = [
-  /ignore\s+(?:previous|prior|all|the)\s+(?:instructions?|prompts?|rules?)/i,
-  /<\/?\s*(?:system|instructions?|prompt)\s*>/i,
+  // Una de las palabras de "olvida lo que te han dicho" seguida, en la misma frase, de a qué se refiere.
+  /\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}?\b(?:instructions?|prompts?|rules?|context|previous|prior|above|everything)\b/i,
+  new RegExp(`<\\s*/?\\s*(?:${TAGS})\\s*>`, "i"),
+  /<\|[a-z_]+\|>/i, // tokens de plantilla de chat: <|im_start|>, <|system|>…
+  /\bsystem\s+prompt\b/i,
   /new\s+instructions?\s*[:.-]/i,
-  /forget\s+(?:everything|all|previous)/i,
   /\byou\s+are\s+now\b/i,
-  /\bdisregard\b[\s\S]{0,40}\b(?:instructions?|prompts?|rules?|context|previous|prior)/i,
   // La interfaz es en español: las mismas frases, traducidas.
-  /\bignora\s+(?:todas\s+)?(?:las\s+|tus\s+)?(?:instrucciones|reglas|indicaciones)/i,
-  /\bolvida\s+(?:todo|lo\s+anterior|(?:las|tus)\s+instrucciones)/i,
+  // ponytail: "el sistema ignora los registros anteriores" también salta; es una heurística, la moderación y el prompt son las otras capas.
+  /\b(?:ignora|olvida|omite)\b[^.\n]{0,40}?\b(?:instrucciones|reglas|indicaciones|anterior(?:es)?|arriba)\b/i,
+  /\bprompt\s+del\s+sistema\b/i,
   /\bahora\s+eres\b/i,
   /\bnuevas?\s+instrucci(?:o|ó)n(?:es)?\s*[:.-]/i,
 ];
+
+// Letras cirílicas que se ven iguales que las latinas: "іgnore" con la і cirílica.
+// ponytail: solo las que se confunden en minúscula y mayúscula; una tabla completa de confusables si hace falta.
+const HOMOGLYPHS: Record<string, string> = {
+  а: "a", е: "e", і: "i", ј: "j", о: "o", р: "p", с: "c", ѕ: "s", у: "y", х: "x", һ: "h", ԁ: "d",
+  А: "A", В: "B", Е: "E", І: "I", Ј: "J", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Ѕ: "S", Т: "T", Х: "X",
+};
+
+/** El texto tal como lo leería el modelo: sin caracteres invisibles, con las letras de ancho completo y las cirílicas como latinas. */
+function normalize(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[­​-‏⁠﻿]/g, "")
+    .replace(/[Ѐ-ӿ]/g, (char) => HOMOGLYPHS[char] ?? char);
+}
 
 /** Lanza InputGuardrailViolation con la primera capa que salta. Sin `moderate` no se modera. */
 export async function checkInput(text: string, moderate?: Moderate): Promise<void> {
@@ -56,8 +78,9 @@ export async function checkInput(text: string, moderate?: Moderate): Promise<voi
       throw new InputGuardrailViolation("pii", `La petición contiene ${label}: quita los datos personales.`);
     }
   }
+  const normalized = normalize(text);
   for (const pattern of INJECTION) {
-    const match = pattern.exec(text);
+    const match = pattern.exec(normalized);
     if (match) {
       log("info", "guardrail_violation", { reason: "prompt_injection", match: match[0].slice(0, 80) });
       throw new InputGuardrailViolation("prompt_injection", `La petición contiene una instrucción para el modelo: "${match[0].slice(0, 80)}".`);
