@@ -3,7 +3,7 @@ import { checkInput, type Moderate } from "../guardrails/input.ts";
 import { enforceScope } from "../guardrails/output.ts";
 import { errorMessage, log } from "../log.ts";
 import { PROMPT_VERSIONS, type RenderedPrompt, renderEstimationPrompt } from "../prompts/loader.ts";
-import { type CacheKind, EstimationResult, type EstimationRequest } from "../schemas.ts";
+import { type CacheKind, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
 import type { Completion, Provider } from "./providers.ts";
 import { StructuredOutputError, streamStructured } from "./structured.ts";
 
@@ -32,6 +32,17 @@ export type Estimator = {
    */
   streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
 };
+
+/**
+ * enforceScope solo ve el resultado final; los parciales salen antes. Como confidence_pct va antes que las
+ * fases en el esquema, en cuanto llega por debajo del umbral se dejan de enviar fases e importes.
+ */
+function hideOutOfScopeBudget(partial: unknown): unknown {
+  if (typeof partial !== "object" || partial === null) return partial;
+  const { confidence_pct, phases, total_hours, total_cost_eur, duration_weeks, ...rest } = partial as Record<string, unknown>;
+  if (typeof confidence_pct !== "number" || confidence_pct >= LOW_CONFIDENCE_THRESHOLD) return partial;
+  return { ...rest, confidence_pct };
+}
 
 export function createEstimator({
   settings,
@@ -91,7 +102,7 @@ export function createEstimator({
     try {
       for await (const event of streamStructured(provider, chat, EstimationResult, settings.structuredMaxAttempts)) {
         if (event.kind === "partial") {
-          yield event;
+          yield { kind: "partial", value: hideOutOfScopeBudget(event.value) };
         } else if (event.kind === "retry") {
           logAttempt(event.attempt, false, event.completion);
           yield { kind: "retry", attempt: event.attempt, maxAttempts: event.maxAttempts, errors: event.errors };
@@ -114,7 +125,11 @@ export function createEstimator({
 
     // La descripción y el texto de los proyectos de referencia: los dos acaban en el prompt.
     checkInput: ({ description, reference_projects }) =>
-      checkInput([description, ...(reference_projects ?? []).flatMap(({ name, summary }) => [name, summary])].join("\n"), moderate),
+      checkInput(
+        [description, ...(reference_projects ?? []).flatMap(({ name, summary }) => [name, summary])].join("\n"),
+        moderate,
+        settings.guardrailsLogOnly,
+      ),
 
     streamEstimation,
 

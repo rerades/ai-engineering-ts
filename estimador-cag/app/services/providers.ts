@@ -29,6 +29,8 @@ export type Completion = {
   readonly outputTokens: number;
   readonly costUsd: number | null; // solo lo informa OpenRouter (usage.cost)
   readonly cached: boolean;
+  /** El modelo se negó a responder: un intento fallido más, no una caída del proveedor. */
+  readonly refusal?: string;
 };
 
 export type StreamItem = { readonly kind: "text"; readonly text: string } | { readonly kind: "done"; readonly completion: Completion };
@@ -69,12 +71,15 @@ function createOpenAIProvider({ model, apiKey, baseUrl }: ProviderSettings, opti
         stream_options: { include_usage: true },
       });
       const parts: string[] = [];
+      const refusal: string[] = [];
       let served = model;
       let usage: OpenAI.CompletionUsage | undefined;
       for await (const chunk of stream) {
         served = chunk.model || served;
         usage = chunk.usage ?? usage; // llega en el último chunk, sin choices
-        const text = chunk.choices[0]?.delta.content;
+        const delta = chunk.choices[0]?.delta;
+        if (delta?.refusal) refusal.push(delta.refusal);
+        const text = delta?.content;
         if (text) {
           parts.push(text);
           yield { kind: "text", text };
@@ -85,6 +90,7 @@ function createOpenAIProvider({ model, apiKey, baseUrl }: ProviderSettings, opti
         kind: "done",
         completion: {
           text: parts.join(""),
+          ...(refusal.length > 0 && { refusal: refusal.join("") }),
           provider: "openai",
           model: served,
           inputTokens: usage.prompt_tokens,
@@ -136,10 +142,10 @@ function anthropicFormat(format: z.ZodType) {
 }
 
 function fromMessage(message: Anthropic.Message, costUsd: number | null): Completion {
-  if (message.stop_reason === "refusal") {
-    throw new Error(`El modelo rechazó la petición: ${JSON.stringify(message.stop_details)}`);
-  }
+  // No se lanza: antes del primer trozo, withFallback lo tomaría por una caída y pasaría la petición al respaldo.
+  const refusal = message.stop_reason === "refusal" ? (message.stop_details?.explanation ?? "sin explicación") : undefined;
   return {
+    ...(refusal && { refusal }),
     text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(""),
     provider: "anthropic",
     model: message.model,

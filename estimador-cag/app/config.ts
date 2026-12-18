@@ -20,6 +20,8 @@ const EnvSchema = z
     STRUCTURED_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(6),
     // Clave directa de OpenAI solo para /moderations (OpenRouter no la tiene). Vacío = sin moderación.
     OPENAI_MODERATION_API_KEY: optional,
+    // true = los guardarraíles de entrada registran lo que rechazarían, pero dejan pasar la petición (para calibrarlos).
+    GUARDRAILS_LOG_ONLY: z.preprocess((value) => (value === "" ? undefined : value), z.stringbool().default(false)),
     APP_ENV: z.string().default("development"),
     PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v3"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
@@ -52,6 +54,7 @@ const EnvSchema = z
       llmTimeoutMs: env.LLM_TIMEOUT * 1000,
       structuredMaxAttempts: env.STRUCTURED_MAX_ATTEMPTS,
       moderationApiKey: env.OPENAI_MODERATION_API_KEY,
+      guardrailsLogOnly: env.GUARDRAILS_LOG_ONLY,
       appEnv: env.APP_ENV,
       promptVersion: env.PROMPT_VERSION,
       port: env.PORT,
