@@ -780,6 +780,24 @@ Sincronizar socios y cuotas con SAP Business One…
       </tbody></table></div>
     <p>Repetir la tanda original el mismo día movió cada métrica en un caso, así que ±1 es ruido. Lo que queda en rojo ya mide algo real de este estimador. El coste sale siempre por debajo, y no por la tarifa: los tres ejemplos del prompt son proyectos de 148 a 268 h y el modelo dimensiona cerca de ellos. El portal HIPAA sale en unas 300 h, con un rango calibrado de 48.000-200.000 €. Los proyectos grandes salen cortos en semanas, y la mitad de los casos <code>detailed</code> devuelve 6-7 fases cuando el prompt pide al menos 8. El Critic ya no inventa errores de cálculo, pero acepta costes que el dataset considera demasiado bajos. ACB sigue costando el doble que <code>actor</code> sin mover ninguna métrica.</p>
 
+    <h3>Un eval sirve para comprobar un arreglo</h3>
+    <p>Con el diagnóstico en la mano, <code>v8</code> cambia tres cosas del prompt de las sesiones, y el dataset no se toca:</p>
+    <div class="table"><table>
+      <thead><tr><th>Problema</th><th>Cambio en <code>v8</code></th></tr></thead>
+      <tbody>
+        <tr><th>El modelo dimensiona cerca de unos ejemplos pequeños</th><td>Cuatro ejemplos de 190 a 1.912 h (9.500-95.600 €), con personas y semanas por fase.</td></tr>
+        <tr><th>Las semanas no salen de ningún cálculo</th><td>Una regla: cada persona hace 32 h productivas a la semana, cada fase dura sus horas entre (personas × 32), y la duración es la suma.</td></tr>
+        <tr><th>Faltan fases en <code>detailed</code></th><td>Se impone en código, no solo en el prompt: el esquema de la sesión exige 3-5, 5-8 u 8-15 fases según el nivel de detalle. Si no las cumple, el error vuelve al modelo con el reintento de validación que ya existía.</td></tr>
+      </tbody></table></div>
+    <p>Los ejemplos nuevos no pueden ser casos del eval, porque entonces mediría memoria. Un test lo comprueba: si un ejemplo comparte dos nombres propios o siglas con un caso golden, falla. Esa comprobación encontró que <code>v7</code> ya tenía una fuga: su primer ejemplo, unos CSV de ventas por SFTP hacia un almacén de datos, es el caso 4.</p>
+    <div class="table"><table>
+      <thead><tr><th>Dataset calibrado, en vivo</th><th>Pasan todo</th><th>schema</th><th>cost</th><th>recall</th><th>Coste</th><th>Llamadas (fallan validación)</th></tr></thead>
+      <tbody>
+        <tr><th><code>actor</code>, <code>v7</code> → <code>v8</code></th><td>4 → 9</td><td>13 → 15</td><td>4 → 9</td><td>16 → 15</td><td>0,011 → 0,020 $</td><td>20 (5) → 31 (17)</td></tr>
+        <tr><th><code>acb</code>, <code>v7</code> → <code>v8</code></th><td>4 → 8</td><td>12 → 16</td><td>4 → 9</td><td>16 → 14</td><td>0,024 → 0,037 $</td><td>25 (7) → 40 (18)</td></tr>
+      </tbody></table></div>
+    <p>Mejora, pero no gratis. El prompt es unos 970 tokens más largo, y la regla de fases dispara reintentos que se pagan: cada estimación cuesta el doble. En un caso, el modelo repitió cuatro veces los mismos totales mal sumados después del error de fases, agotó los seis intentos y el usuario habría recibido un 502 donde <code>v7</code> daba una respuesta usable. Los seis proyectos grandes que aún fallan salen cortos en horas, no en la regla de semanas: con sus horas, la duración es coherente. Seguir ajustando el prompt hasta que pasen sería ajustarlo al eval.</p>
+
     <h3>En qué se separa este repositorio de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
@@ -845,7 +863,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Guardrails de entrada", text: "Datos personales, injection y moderación: 400 antes de llamar al modelo", file: "guardrails/input.ts", from: 4 },
     { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4, until: 4 },
     { name: "Tier", text: "Reglas que eligen la audiencia del turno, si no viene elegida", file: "sessions.ts", commit: "d059bc6", from: 5 },
-    { name: "Plantilla con memoria", text: "v6: el system lleva <project_metadata>, el resumen y la audiencia", file: "prompts/loader.ts", commit: "d059bc6", from: 5 },
+    { name: "Plantilla con memoria", text: "v8: el system lleva <project_metadata>, el resumen, la audiencia y ejemplos de 190 a 1.912 h", file: "prompts/loader.ts", commit: "c86a219", from: 5 },
     { name: "Historial", text: "Las anclas y los últimos 6 turnos van en messages; los que salen sin ancla, al resumen del system", file: "sessions.ts", commit: "6993220", from: 5 },
     { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí. En una sesión, solo el primer turno", file: "services/llm-service.ts", from: 3 },
     { name: "Caché semántica", text: "Si ya respondió a algo casi igual en el mismo bucket, también termina aquí", file: "cache/semantic.ts", commit: "4ae3e10", from: 4 },
