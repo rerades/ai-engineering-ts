@@ -746,11 +746,11 @@ Sincronizar socios y cuotas con SAP Business One…
       </tbody></table></div>
     <p>Son como mucho tres rondas (<code>BOSS_MAX_ITERATIONS</code>), y al historial solo va el resultado final: los borradores intermedios no existen para la conversación. Si el Critic falla, cuenta como <code>accept</code> y el usuario recibe el borrador del actor, no un error. Va en un endpoint aparte, <code>/sessions/{id}/estimate-acb</code>, que el formulario usa con la casilla "Revisión Actor-Critic-Boss".</p>
     <figure>
-      <figcaption>Un solo bucle en el que la última ronda siempre acaba en una decisión, en <a href="https://github.com/rerades/ai-engineering-ts/blob/73088aa/estimador-cag/app/services/boss.ts"><code>boss.ts</code></a></figcaption>
+      <figcaption>Un solo bucle en el que la última ronda siempre acaba en una decisión, en <a href="https://github.com/rerades/ai-engineering-ts/blob/957b62c/estimador-cag/app/services/boss.ts"><code>boss.ts</code></a></figcaption>
 <pre><code>// ronda = actor(feedback anterior) + critic(borrador)
 // accept → borrador · reject o última ronda → synthesize · si no → iterate</code></pre>
     </figure>
-    <p>En vivo, con <code>gpt-4o-mini</code> en los dos papeles, una app de fidelización con presupuesto cerrado hizo tres rondas y acabó en <code>synthesize</code>: 38 s y 0,0035 $, frente a unos 9 s y 0,0008 $ de un turno normal. Una de las salvedades era razonable (16.000-20.000 € con un presupuesto de 30.000 €). La otra era falsa y se repitió en cada ronda: un <code>math_error</code> que decía que las fases suman 400 h y el total es 400 h. Aquí zod ya garantiza las sumas, así que cualquier <code>math_error</code> del Critic es un falso positivo, y llega al usuario como salvedad.</p>
+    <p>En vivo, con <code>gpt-4o-mini</code> en los dos papeles, una app de fidelización con presupuesto cerrado hizo tres rondas y acabó en <code>synthesize</code>: 38 s y 0,0035 $, frente a unos 9 s y 0,0008 $ de un turno normal. Una de las salvedades era razonable (16.000-20.000 € con un presupuesto de 30.000 €). La otra era falsa y se repitió en cada ronda: un <code>math_error</code> que decía que las fases suman 400 h y el total es 400 h. Aquí zod ya garantiza las sumas, así que cualquier <code>math_error</code> del Critic es un falso positivo, y llegaba al usuario como salvedad. <code>critic/v2</code> quita esa categoría del esquema y le dice al Critic que la aritmética ya la comprueba el código. Como el esquema viaja al proveedor como salida estructurada, el modelo ya no puede devolverla. Con <code>v2</code>, ACB pasó de aceptar 1 de 15 casos a aceptar 14.</p>
 
     <h3>Los evals dicen si un cambio mejora algo</h3>
     <p>Un eval es una tanda de casos con lo que se espera de cada uno, corrida contra el modelo real. El dataset golden son los 16 casos de la clase, tal cual y en inglés: 14 proyectos y dos fuera de alcance (uno vago y una prompt injection). No traen cifras exactas, sino rangos, porque lo que se busca son regresiones obvias. Cada caso es el primer turno de una sesión nueva, sin cachés: un eval que sale de la caché no mide el modelo. Se corre con <code>pnpm eval</code>, y con <code>--mode acb</code> por el endpoint con Critic.</p>
@@ -761,13 +761,24 @@ Sincronizar socios y cuotas con SAP Business One…
         <tr><th><code>cost_bounds</code></th><td>Coste y semanas dentro del rango; en un caso fuera de alcance, 0 € y 1 semana.</td></tr>
         <tr><th><code>content_recall</code></th><td>Los términos esperados y al menos una de las tecnologías aparecen en el resumen o en las fases.</td></tr>
       </tbody></table></div>
+    <p>El primer resultado fue 2 de 16, y no decía que el estimador estuviera roto, sino que el dataset era de otro estimador: los términos esperados estaban en inglés y los rangos venían del prompt de Python. Así que hay una copia calibrada, <code>golden_dataset.es.json</code>, que es la que usa <code>pnpm eval</code> (<code>--original</code> corre la de la clase). Los rangos no se ajustan a lo que responde el modelo, porque entonces el eval pasaría siempre. Se recalculan con una regla fija, y un test la vuelve a aplicar sobre el fichero de Python y falla si alguien toca un rango a mano:</p>
+    <div class="table"><table>
+      <thead><tr><th>Campo</th><th>Regla</th></tr></thead>
+      <tbody>
+        <tr><th>Coste</th><td>× 0,8: el prompt de Python cobra 62,50 €/h y el de aquí 50 €/h.</td></tr>
+        <tr><th>Número de fases</th><td>El que pide este prompt para el nivel de detalle del caso: 3-5, 5-8 u 8-15.</td></tr>
+        <tr><th>Términos esperados</th><td>Traducidos antes de la primera tanda, y cada uno puede tener alternativas: <code>["RGPD", "GDPR"]</code>.</td></tr>
+        <tr><th>Semanas, tecnologías, casos</th><td>Sin tocar.</td></tr>
+      </tbody></table></div>
     <div class="table"><table>
       <thead><tr><th>Los 16 casos, en vivo</th><th>Pasan todo</th><th>schema</th><th>cost</th><th>recall</th><th>Mediana</th><th>Coste</th></tr></thead>
       <tbody>
-        <tr><th><code>actor</code></th><td>2/16</td><td>15/16</td><td>2/16</td><td>11/16</td><td>7,4 s</td><td>0,011 $</td></tr>
-        <tr><th><code>acb</code></th><td>2/16</td><td>15/16</td><td>3/16</td><td>12/16</td><td>31,6 s</td><td>0,046 $</td></tr>
+        <tr><th>Original, <code>actor</code></th><td>2/16</td><td>15/16</td><td>2/16</td><td>11/16</td><td>7,4 s</td><td>0,011 $</td></tr>
+        <tr><th>Original, <code>acb</code> con <code>critic/v1</code></th><td>2/16</td><td>15/16</td><td>3/16</td><td>12/16</td><td>31,6 s</td><td>0,046 $</td></tr>
+        <tr><th>Calibrado, <code>actor</code></th><td>4/16</td><td>13/16</td><td>4/16</td><td>16/16</td><td>7,8 s</td><td>0,011 $</td></tr>
+        <tr><th>Calibrado, <code>acb</code> con <code>critic/v2</code></th><td>4/16</td><td>12/16</td><td>4/16</td><td>16/16</td><td>15,7 s</td><td>0,024 $</td></tr>
       </tbody></table></div>
-    <p>Solo pasan los dos fuera de alcance. Pero los números no dicen que el estimador esté roto; dicen que el dataset es de otro estimador. Los rangos de coste son los de la versión Python, y este prompt con <code>gpt-4o-mini</code> estima entre dos y seis veces menos: el CRM sale en 9.000 € con un rango de 15.000-80.000 €. <code>content_recall</code> busca palabras en inglés ("mobile", "booking") en respuestas que aquí se escriben en español. Lo que sí miden bien es ACB: 14 de los 16 casos acabaron en <code>synthesize</code>, y cuesta cuatro veces más y tarda cuatro veces más sin mover ninguna métrica. Sin evals, eso habría parecido una mejora.</p>
+    <p>Repetir la tanda original el mismo día movió cada métrica en un caso, así que ±1 es ruido. Lo que queda en rojo ya mide algo real de este estimador. El coste sale siempre por debajo, y no por la tarifa: los tres ejemplos del prompt son proyectos de 148 a 268 h y el modelo dimensiona cerca de ellos. El portal HIPAA sale en unas 300 h, con un rango calibrado de 48.000-200.000 €. Los proyectos grandes salen cortos en semanas, y la mitad de los casos <code>detailed</code> devuelve 6-7 fases cuando el prompt pide al menos 8. El Critic ya no inventa errores de cálculo, pero acepta costes que el dataset considera demasiado bajos. ACB sigue costando el doble que <code>actor</code> sin mover ninguna métrica.</p>
 
     <h3>En qué se separa este repositorio de la clase</h3>
     <div class="table"><table>
@@ -799,8 +810,8 @@ Sincronizar socios y cuotas con SAP Business One…
       <p>Porque se decide en cada turno, antes de estimar: una llamada más añadiría segundos y coste a todos. Y una regla con nombre se puede leer en el log y en el panel, que es lo que hace falta cuando alguien pregunta por qué la respuesta salió en ese tono.</p></details>
     <details><summary>Si el Critic es otro LLM, ¿por qué la decisión la toma código y no un tercer modelo?</summary>
       <p>Porque la regla es fija: aceptar, reintentar o cerrar con salvedades según el veredicto y las rondas que quedan. En código se lee, se prueba y nunca gasta una llamada. Un modelo que decidiera podría seguir iterando sin parar.</p></details>
-    <details><summary>Los evals dan 2 de 16. ¿El estimador está mal?</summary>
-      <p>No necesariamente: los rangos y las palabras esperadas vienen de otro prompt y de otro idioma. Un dataset golden hay que calibrarlo con el sistema que mide. Lo que sí vale ya es comparar modos: actor y ACB sacan lo mismo, y ACB cuesta cuatro veces más.</p></details>
+    <details><summary>Los evals daban 2 de 16. ¿El estimador estaba mal?</summary>
+      <p>No necesariamente: los rangos y las palabras esperadas vienen de otro prompt y de otro idioma. Un dataset golden hay que calibrarlo con el sistema que mide. Calibrado con una regla fija, el eval pasa a medir este sistema: los costes salen bajos porque los ejemplos del prompt son proyectos pequeños. Y comparar modos ya valía con el original: ACB sacaba lo mismo que actor, a cuatro veces el coste.</p></details>
     <details><summary>¿Por qué un PDF tiene que pasar los guardrails, si no lo ha escrito el usuario en el formulario?</summary>
       <p>Porque acaba en el mismo prompt. Un adjunto es la forma más cómoda de colar instrucciones: nadie lee un anexo de diez páginas antes de enviarlo.</p></details>
   </div>
@@ -846,7 +857,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Filtro de salida", text: "Fuera de alcance: sin fases ni importes", file: "guardrails/output.ts", from: 4 },
     { name: "Extractor de memoria", text: "Una segunda llamada saca los hechos del turno y los suma a project_metadata", file: "services/llm-service.ts", from: 5 },
     { name: "Resumidor", text: "Integra en el resumen los turnos que salen de la ventana sin ser anclas", file: "services/llm-service.ts", commit: "6993220", from: 5 },
-    { name: "Critic", text: "Con la casilla ACB, otro LLM revisa el borrador y el Boss decide si se acepta, se repite o se cierra con salvedades", file: "services/boss.ts", commit: "73088aa", from: 5 },
+    { name: "Critic", text: "Con la casilla ACB, otro LLM revisa el borrador y el Boss decide si se acepta, se repite o se cierra con salvedades", file: "services/boss.ts", commit: "957b62c", from: 5 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];
