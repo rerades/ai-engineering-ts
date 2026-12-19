@@ -11,6 +11,8 @@ import { z } from "zod";
 import { DetailLevel, type EstimationResult, OUT_OF_SCOPE_PREFIX, LOW_CONFIDENCE_THRESHOLD, OutputFormat, ProjectType } from "../app/schemas.ts";
 
 const Range = z.tuple([z.number().int(), z.number().int()]);
+/** Un término, o una lista de formas equivalentes (any-of): "reserva" o "reservas", "RGPD" o "GDPR". */
+const Term = z.union([z.string(), z.array(z.string()).min(1)]);
 const TierOrAuto = z.enum(["auto", "executive", "pm", "developer", "default"]);
 
 export const GoldenCase = z.object({
@@ -21,7 +23,7 @@ export const GoldenCase = z.object({
   output_format: OutputFormat.default("phases_table"),
   tier: TierOrAuto.default("auto"), // auto = no se manda: lo deciden las reglas
   expected_out_of_scope: z.boolean().default(false),
-  expected_in_summary: z.array(z.string()).default([]),
+  expected_in_summary: z.array(Term).default([]),
   expected_technologies_any_of: z.array(z.string()).default([]),
   expected_phase_count_range: Range.nullable().default(null),
   expected_cost_range_eur: Range.nullable().default(null),
@@ -31,10 +33,16 @@ export const GoldenCase = z.object({
 });
 export type GoldenCase = z.infer<typeof GoldenCase>;
 
-const DATASET = new URL("golden_dataset.json", import.meta.url);
+/** El de Python tal cual, en inglés y con sus rangos. */
+export const ORIGINAL_DATASET = new URL("golden_dataset.json", import.meta.url);
+/** El mismo, calibrado para este estimador con una regla fija: la explica su campo `calibration`. */
+export const CALIBRATED_DATASET = new URL("golden_dataset.es.json", import.meta.url);
 
-export function loadDataset(path: URL | string = DATASET): GoldenCase[] {
-  return z.array(GoldenCase).parse(JSON.parse(readFileSync(path, "utf8")));
+// El de Python es una lista; el calibrado, un objeto con la regla y los casos.
+const Dataset = z.union([z.array(GoldenCase), z.object({ calibration: z.string(), cases: z.array(GoldenCase) }).transform(({ cases }) => cases)]);
+
+export function loadDataset(path: URL | string = CALIBRATED_DATASET): GoldenCase[] {
+  return Dataset.parse(JSON.parse(readFileSync(path, "utf8")));
 }
 
 export type MetricResult = { readonly name: string; readonly score: number; readonly passed: boolean; readonly details: string };
@@ -82,11 +90,14 @@ export function costBounds(golden: GoldenCase, result: EstimationResult): Metric
   return verdict("cost_bounds", problems, "cost & duration within bounds");
 }
 
-/** ¿El summary, o el nombre y el summary de alguna fase, mencionan lo que le importaba al cliente? Sin mayúsculas. */
+/**
+ * ¿El summary, o el nombre y el summary de alguna fase, mencionan lo que le importaba al cliente? Sin mayúsculas, y un
+ * término que es una lista vale con cualquiera de sus formas.
+ */
 export function contentRecall(golden: GoldenCase, result: EstimationResult): MetricResult {
   if (golden.expected_out_of_scope) return verdict("content_recall", [], "skipped — case is out-of-scope by design");
   const haystack = [result.summary, ...result.phases.map(({ name, summary }) => `${summary} ${name}`)].join(" ").toLowerCase();
-  const mentions = (term: string) => haystack.includes(term.toLowerCase());
+  const mentions = (term: string | string[]) => [term].flat().some((form) => haystack.includes(form.toLowerCase()));
   const problems: string[] = [];
   const missing = golden.expected_in_summary.filter((term) => !mentions(term));
   if (missing.length) problems.push(`missing in summary: ${JSON.stringify(missing)}`);

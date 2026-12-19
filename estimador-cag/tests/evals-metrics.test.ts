@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { z } from "zod";
 
 import type { EstimationResult } from "../app/schemas.ts";
-import { contentRecall, costBounds, GoldenCase, runAllMetrics, schemaAdherence } from "../evals/metrics.ts";
+import { CALIBRATED_DATASET, contentRecall, costBounds, GoldenCase, loadDataset, ORIGINAL_DATASET, runAllMetrics, schemaAdherence } from "../evals/metrics.ts";
 
 const golden = (fields: Partial<z.input<typeof GoldenCase>> = {}) =>
   GoldenCase.parse({ id: "case-test", transcript: "A".repeat(25) + " plain transcript", project_type: "web_saas", ...fields });
@@ -70,6 +70,13 @@ test("content_recall busca los términos en el summary y en las fases, sin mayú
   assert.equal(missing.details, 'missing in summary: ["mobile app"]; none of ["Angular"] mentioned anywhere');
 });
 
+test("content_recall: un término que es una lista vale con cualquiera de sus formas", () => {
+  const recall = (expected_in_summary: (string | string[])[]) => contentRecall(golden({ expected_in_summary }), good());
+  assert.ok(recall([["comercial", "sales"]]).passed);
+  assert.ok(recall([["ventas", "equipo comercial"], "CRM"]).passed);
+  assert.equal(recall([["ventas", "sales"], "CRM"]).details, 'missing in summary: [["ventas","sales"]]');
+});
+
 test("content_recall no aplica a un caso fuera de alcance", () => {
   assert.ok(contentRecall(golden({ expected_out_of_scope: true, expected_in_summary: ["lo que sea"] }), outOfScope).passed);
 });
@@ -78,4 +85,24 @@ test("runAllMetrics devuelve las tres en orden", () => {
   const results = runAllMetrics(golden({ expected_in_summary: ["CRM"], expected_technologies_any_of: ["React"], expected_cost_range_eur: [10_000, 50_000] }), good());
   assert.deepEqual(results.map(({ name }) => name), ["schema_adherence", "cost_bounds", "content_recall"]);
   assert.ok(results.every(({ passed }) => passed));
+});
+
+// Si alguien ajusta un rango a lo que responde el modelo, el dataset deja de seguir la regla y este test falla.
+test("el dataset calibrado es el de Python con la regla fija: coste por 50/62,5, fases por detail_level, lo demás igual", () => {
+  const RATE_RATIO = 50 / 62.5; // la tarifa de estimation/v7 entre la de desarrollador del prompt de Python
+  const V7_PHASES = { summary: [3, 5], medium: [5, 8], detailed: [8, 15] } as const;
+  const original = loadDataset(ORIGINAL_DATASET);
+  const calibrated = loadDataset(CALIBRATED_DATASET);
+  assert.equal(calibrated.length, 16);
+  assert.deepEqual(calibrated.map(({ id }) => id), original.map(({ id }) => id));
+  calibrated.forEach((spanish, index) => {
+    const english = original[index]!;
+    assert.equal(spanish.expected_in_summary.length, english.expected_in_summary.length, `${english.id}: un término traducido por cada término`);
+    assert.deepEqual(spanish, {
+      ...english,
+      expected_cost_range_eur: english.expected_cost_range_eur?.map((eur) => eur * RATE_RATIO) ?? null,
+      expected_phase_count_range: english.expected_phase_count_range && [...V7_PHASES[english.detail_level]],
+      expected_in_summary: spanish.expected_in_summary,
+    });
+  });
 });

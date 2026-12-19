@@ -8,7 +8,7 @@ import { createApp } from "../app/main.ts";
 import { CriticFeedback, type EstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
-import { loadDataset } from "../evals/metrics.ts";
+import { loadDataset, ORIGINAL_DATASET } from "../evals/metrics.ts";
 import { formatRow, formatSummary, type Mode, runEval } from "../evals/run.ts";
 import { RespondingProvider } from "./fake-provider.ts";
 
@@ -38,7 +38,8 @@ function inProcess() {
   return { request: async (path: string, init?: RequestInit) => app.request(path, init), provider };
 }
 
-const byId = (ids: string[]) => loadDataset().filter(({ id }) => ids.includes(id));
+// El runner se prueba con el dataset de Python, que tiene rangos y términos fijos; el calibrado lo comprueba evals-metrics.
+const byId = (ids: string[]) => loadDataset(ORIGINAL_DATASET).filter(({ id }) => ids.includes(id));
 
 test("el dataset golden carga con al menos 15 casos, y alguno espera fuera de alcance", () => {
   const cases = loadDataset();

@@ -5,7 +5,8 @@
  * Por defecto va en proceso: createApp con el proveedor de .env, sin Redis ni caché semántica (un eval que sale de
  * la caché no mide el modelo). --http BASE manda las peticiones a un servidor ya arrancado, con sus cachés.
  *
- *   pnpm eval                                        # actor, los 16 casos
+ *   pnpm eval                                        # actor, los 16 casos del dataset calibrado
+ *   pnpm eval --original                             # el dataset de Python, sin calibrar
  *   pnpm eval --mode acb --limit 5 --output /tmp/acb.json
  *   pnpm eval --http http://localhost:8000
  *
@@ -24,7 +25,7 @@ import { createApp } from "../app/main.ts";
 import { BossDecision, EstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { createProvider } from "../app/services/providers.ts";
-import { type GoldenCase, loadDataset, type MetricResult, runAllMetrics } from "./metrics.ts";
+import { CALIBRATED_DATASET, type GoldenCase, loadDataset, type MetricResult, ORIGINAL_DATASET, runAllMetrics } from "./metrics.ts";
 
 export const Mode = z.enum(["actor", "acb"]);
 export type Mode = z.infer<typeof Mode>;
@@ -138,14 +139,17 @@ function inProcess(): Request {
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { mode: { type: "string", default: "actor" }, limit: { type: "string" }, http: { type: "string" }, output: { type: "string" } } });
+  const { values } = parseArgs({
+    options: { mode: { type: "string", default: "actor" }, limit: { type: "string" }, http: { type: "string" }, output: { type: "string" }, original: { type: "boolean", default: false } },
+  });
   const mode = Mode.parse(values.mode);
-  const cases = loadDataset().slice(0, values.limit === undefined ? undefined : z.coerce.number().int().min(1).parse(values.limit));
+  const dataset = values.original ? ORIGINAL_DATASET : CALIBRATED_DATASET;
+  const cases = loadDataset(dataset).slice(0, values.limit === undefined ? undefined : z.coerce.number().int().min(1).parse(values.limit));
   const { http } = values;
   const request: Request = http ? (path, init) => fetch(new URL(path, http), init) : inProcess();
 
   // Los logs de la app también van a stdout, en JSON: `pnpm eval | grep -v '^{'` deja solo la tabla.
-  console.log(`Running ${cases.length} cases against mode=${mode}`);
+  console.log(`Running ${cases.length} cases from ${dataset.pathname.split("/").pop()} against mode=${mode}`);
   const report = await runEval({ request, cases, mode, onRow: (row) => console.log(formatRow(row)) });
   console.log(`\n${formatSummary(report)}`);
   if (values.output) {
