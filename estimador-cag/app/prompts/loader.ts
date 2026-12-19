@@ -18,9 +18,10 @@ import { EMPTY_METADATA, type ProjectMetadata, type Tier, type Turn } from "../s
 export const DEFAULT_PROMPT_VERSION = "v3";
 /**
  * Las sesiones necesitan <project_metadata> (desde v4), <resumen_conversacion> (desde v5), <audience> (desde v6) y
- * <critic_feedback> (desde v7): no siguen a PROMPT_VERSION.
+ * <critic_feedback> (desde v7), y v8 calibra con ejemplos de 190 a 1.912 h y saca la duración de las fases: no siguen a
+ * PROMPT_VERSION.
  */
-export const SESSION_PROMPT_VERSION = "v7";
+export const SESSION_PROMPT_VERSION = "v8";
 
 const PROMPTS_DIR = new URL(".", import.meta.url);
 

@@ -47,13 +47,13 @@ function turn(app: ReturnType<typeof createApp>, sessionId: string, path = "esti
 
 const lastUser = (prompt: ChatPrompt) => prompt.messages.at(-1)?.content ?? "";
 
-test("accept a la primera: el resultado del actor, prompt v7, sin caché y el rastro de una ronda", async () => {
+test("accept a la primera: el resultado del actor, prompt v8, sin caché y el rastro de una ronda", async () => {
   const { app } = makeApp([ACCEPT]);
   const response = await turn(app, await createSession(app));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     result: FAKE_RESULT,
-    prompt_version: "v7",
+    prompt_version: "v8",
     cached: null,
     acb: {
       iterations: [{ iteration: 0, decision_after: "accept", critic_verdict: "accept", critic_confidence: 90, issue_summary: [] }],

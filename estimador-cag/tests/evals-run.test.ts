@@ -63,7 +63,7 @@ for (const mode of ["actor", "acb"] satisfies Mode[]) {
     const [crm, mobile] = report.rows;
     assert.ok(crm && "metrics" in crm && mobile && "metrics" in mobile);
     assert.deepEqual(crm.metrics.map(({ name, passed }) => [name, passed]), [["schema_adherence", true], ["cost_bounds", true], ["content_recall", true]]);
-    assert.equal(crm.prompt_version, "v7");
+    assert.equal(crm.prompt_version, "v8");
     assert.equal(crm.acb_final_decision, mode === "acb" ? "accept" : null);
     assert.equal(mobile.passed, false);
     assert.match(mobile.metrics.find(({ name }) => name === "content_recall")!.details, /missing in summary: \["mobile"\]/);

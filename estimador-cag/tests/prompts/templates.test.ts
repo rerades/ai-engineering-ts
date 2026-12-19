@@ -24,6 +24,7 @@ const PUBLISHED: Record<string, string> = {
   v6: "28d073320a4403458e911b6af3e005842eb261535f9f4dc9227b19b0dd84bd15",
   // La misma que v6: la huella renderiza sin feedback del Critic. El bloque <critic_feedback> lo congela estimation-v7.test.ts.
   v7: "28d073320a4403458e911b6af3e005842eb261535f9f4dc9227b19b0dd84bd15",
+  v8: "6997655136da4ca6c216dce025a558f8a2a8fc8794ead2b06ce213252d3937bd",
 };
 
 const BASE: EstimationRequest = {
