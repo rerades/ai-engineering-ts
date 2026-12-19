@@ -21,7 +21,7 @@ const SUMMARY = "El cliente pidió una app de reservas de amarres llamada Proyec
 const FEEDBACK: CriticFeedback = {
   verdict: "needs_iteration",
   issues: [
-    { category: "math_error", severity: "critical", field_path: "total_cost_eur", description: "Las fases suman 4.000 €", suggested_fix: "Suma las fases" },
+    { category: "unrealistic_estimate", severity: "critical", field_path: "total_cost_eur", description: "4.000 € se queda corto para el alcance", suggested_fix: "Revisa las horas" },
     { category: "tier_mismatch", severity: "minor", field_path: "summary", description: "Demasiada jerga", suggested_fix: null },
   ],
   confidence_in_review: 80,
@@ -41,7 +41,7 @@ test("v7: el feedback va al final del user, un issue por línea, con la correcci
   assert.equal(system, render(null).system, "el system no cambia");
   const block = /\n\n<critic_feedback>\n([\s\S]*)\n<\/critic_feedback>$/.exec(user);
   assert.deepEqual(block?.[1]?.split("\n"), [
-    "- [critical] math_error en `total_cost_eur`: Las fases suman 4.000 € (corrección sugerida: Suma las fases)",
+    "- [critical] unrealistic_estimate en `total_cost_eur`: 4.000 € se queda corto para el alcance (corrección sugerida: Revisa las horas)",
     "- [minor] tier_mismatch en `summary`: Demasiada jerga",
   ]);
   assert.ok(user.startsWith(render(null).user), "lo de antes no cambia");

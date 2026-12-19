@@ -17,7 +17,7 @@ const TRANSCRIPT = "Queremos estimar Nimbus, un CRM con React y Postgres para el
 const ACCEPT: CriticFeedback = { verdict: "accept", issues: [], confidence_in_review: 90 };
 const MATH_ERROR: CriticFeedback = {
   verdict: "needs_iteration",
-  issues: [{ category: "math_error", severity: "critical", field_path: "total_cost_eur", description: "Las fases no suman el total", suggested_fix: "Recalcula la suma" }],
+  issues: [{ category: "unrealistic_estimate", severity: "critical", field_path: "total_cost_eur", description: "El coste se queda corto para el alcance", suggested_fix: "Revisa las horas" }],
   confidence_in_review: 80,
 };
 
@@ -70,7 +70,7 @@ test("iterate: el segundo actor recibe el feedback en <critic_feedback>, y despu
   assert.deepEqual(body.acb.iterations.map(({ decision_after }: { decision_after: string }) => decision_after), ["iterate", "accept"]);
   const [first, second] = actorPrompts().map(lastUser);
   assert.doesNotMatch(first!, /critic_feedback/);
-  assert.ok(second!.includes("- [critical] math_error en `total_cost_eur`: Las fases no suman el total (corrección sugerida: Recalcula la suma)"));
+  assert.ok(second!.includes("- [critical] unrealistic_estimate en `total_cost_eur`: El coste se queda corto para el alcance (corrección sugerida: Revisa las horas)"));
 });
 
 test("si el Critic nunca acepta, synthesize tras BOSS_MAX_ITERATIONS rondas: el borrador con sus salvedades y menos confianza", async () => {
@@ -79,7 +79,7 @@ test("si el Critic nunca acepta, synthesize tras BOSS_MAX_ITERATIONS rondas: el 
   assert.equal(body.acb.final_decision, "synthesize");
   assert.equal(body.acb.iterations_run, 2);
   assert.ok(body.result.summary.startsWith("⚠ Salvedades abiertas"));
-  assert.ok(body.result.summary.includes("math_error"));
+  assert.ok(body.result.summary.includes("unrealistic_estimate"));
   assert.equal(body.result.total_cost_eur, FAKE_RESULT.total_cost_eur);
   assert.equal(body.result.confidence_pct, 40); // 80 / 2
 });

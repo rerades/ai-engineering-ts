@@ -103,11 +103,12 @@ export const EstimationResponse = z
 
 // --- Actor-Critic-Boss ---------------------------------------------------------------------------
 // El Critic audita una estimación y devuelve este objeto, nunca texto libre: el Boss decide leyendo
-// verdict y la severidad de cada issue, sin interpretar prosa.
+// verdict y la severidad de cada issue, sin interpretar prosa. No hay categoría para las sumas: EstimationResult ya las
+// impone, así que un error de cuentas del Critic solo podría ser un falso positivo que llega al usuario como salvedad.
 
 export const CriticIssue = z
   .object({
-    category: z.enum(["math_error", "hallucination", "scope_mismatch", "phase_imbalance", "missing_assumption", "unrealistic_estimate", "tier_mismatch"]),
+    category: z.enum(["hallucination", "scope_mismatch", "phase_imbalance", "missing_assumption", "unrealistic_estimate", "tier_mismatch"]),
     severity: z.enum(["critical", "major", "minor"]),
     field_path: z.string().min(1).max(120).openapi({ description: "Campo de la estimación: summary, total_cost_eur, phases[2].hours…" }),
     description: z.string().min(5).max(500),

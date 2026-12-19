@@ -18,9 +18,9 @@ const draft = (totalCost = 25_000, confidence = 70): EstimationResult => ({
 });
 
 const ACCEPT: CriticFeedback = { verdict: "accept", issues: [], confidence_in_review: 90 };
-const critical = (category: CriticFeedback["issues"][number]["category"] = "math_error"): CriticFeedback => ({
+const critical = (category: CriticFeedback["issues"][number]["category"] = "unrealistic_estimate"): CriticFeedback => ({
   verdict: "needs_iteration",
-  issues: [{ category, severity: "critical", field_path: "total_cost_eur", description: "Las fases no suman el total", suggested_fix: "Recalcula los totales" }],
+  issues: [{ category, severity: "critical", field_path: "total_cost_eur", description: "El coste se queda corto para el alcance", suggested_fix: "Recalcula los totales" }],
   confidence_in_review: 80,
 });
 const REJECT: CriticFeedback = {
@@ -66,7 +66,7 @@ test("sin converger en maxIterations: synthesize, con el último borrador, sus c
   assert.equal(trace.iterations_run, 2);
   assert.deepEqual({ ...result, summary: "", confidence_pct: 0 }, { ...draft(), summary: "", confidence_pct: 0 }, "fases, totales, duración y equipo no cambian");
   assert.ok(result.summary.startsWith("⚠ Salvedades abiertas"));
-  assert.ok(result.summary.includes("- [critical] math_error (total_cost_eur): Las fases no suman el total"));
+  assert.ok(result.summary.includes("- [critical] unrealistic_estimate (total_cost_eur): El coste se queda corto para el alcance"));
   assert.ok(result.summary.endsWith(draft().summary));
   assert.equal(result.confidence_pct, 35); // max(30, 70 / 2)
 });
@@ -108,7 +108,7 @@ test("el trace guarda una entrada por ronda, con la decisión y los issues de ca
   assert.deepEqual(
     trace.iterations.map(({ iteration, decision_after, critic_verdict, issue_summary }) => ({ iteration, decision_after, critic_verdict, issue_summary })),
     [
-      { iteration: 0, decision_after: "iterate", critic_verdict: "needs_iteration", issue_summary: ["[critical] math_error @ total_cost_eur"] },
+      { iteration: 0, decision_after: "iterate", critic_verdict: "needs_iteration", issue_summary: ["[critical] unrealistic_estimate @ total_cost_eur"] },
       { iteration: 1, decision_after: "iterate", critic_verdict: "needs_iteration", issue_summary: ["[critical] phase_imbalance @ total_cost_eur"] },
       { iteration: 2, decision_after: "accept", critic_verdict: "accept", issue_summary: [] },
     ],

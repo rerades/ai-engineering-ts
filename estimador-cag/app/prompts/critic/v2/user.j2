@@ -1,0 +1,29 @@
+<transcripcion_original>
+{{ transcript }}
+</transcripcion_original>
+
+<project_metadata>
+- project_name: {{ metadata.project_name or "desconocido" }}
+- assumed_team_size: {{ metadata.assumed_team_size or "desconocido" }}
+- mentioned_technologies: {{ metadata.mentioned_technologies | join(", ") if metadata.mentioned_technologies | length else "ninguna" }}
+- agreed_scope: {{ metadata.agreed_scope or "aún sin acordar" }}
+</project_metadata>
+
+Tier de la audiencia: {{ tier }}
+Nivel de detalle: {{ detail_level }}
+
+<estimacion_a_revisar>
+summary: {{ result.summary }}
+confidence_pct: {{ result.confidence_pct }}
+total_hours: {{ result.total_hours }}
+total_cost_eur: {{ result.total_cost_eur }}
+duration_weeks: {{ result.duration_weeks }}
+team: {{ result.team }}
+phases:
+{% for phase in result.phases %}
+- índice {{ loop.index0 }}: {{ phase.name }} | {{ phase.hours }} h | {{ phase.cost_eur }} EUR
+  summary: {{ phase.summary }}
+{% endfor %}
+</estimacion_a_revisar>
+
+Audita esta estimación. Devuelve el objeto de feedback del esquema. Sé concreto en `field_path`.

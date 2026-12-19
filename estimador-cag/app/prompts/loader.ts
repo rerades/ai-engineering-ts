@@ -66,15 +66,15 @@ export function renderEstimationPrompt(
   return render(`estimation/${version}`, version, { ...request, metadata, summary, tier, critic_feedback: criticFeedback });
 }
 
+/** La versión del Critic. v2 ya no revisa las sumas, que impone EstimationResult. */
+export const CRITIC_PROMPT_VERSION = "v2";
+
 /** El prompt del Critic: lo que dijo el cliente, lo que se sabe del proyecto, para quién es y la estimación a auditar. */
-export function renderCriticPrompt(context: {
-  transcript: string;
-  metadata: ProjectMetadata;
-  tier: Tier;
-  detail_level: DetailLevel;
-  result: EstimationResult;
-}): RenderedPrompt {
-  return render("critic/v1", "critic/v1", context);
+export function renderCriticPrompt(
+  context: { transcript: string; metadata: ProjectMetadata; tier: Tier; detail_level: DetailLevel; result: EstimationResult },
+  version = CRITIC_PROMPT_VERSION,
+): RenderedPrompt {
+  return render(`critic/${version}`, `critic/${version}`, context);
 }
 
 /** El prompt del extractor de project_metadata: los hechos que ya había y el último turno. */
