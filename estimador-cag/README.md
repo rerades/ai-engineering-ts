@@ -134,7 +134,7 @@ curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata
 
 Errores del turno: 404 si la sesión no existe (las sesiones viven en memoria y se pierden al reiniciar), 400 si salta un guardarraíl (también por el texto de un adjunto), 413 si la petición pasa de `MAX_UPLOAD_MB`, 415 si un adjunto no es `.pdf` ni `.docx`, 422 si el formulario no cumple el esquema o un adjunto no se puede leer (`loc: ["body", "attachments", i]`), y 502/503 como `/estimate`. Responde JSON de una vez, sin SSE.
 
-Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, resuelve el tier, renderiza `v7` con el `project_metadata`, el resumen y el tier, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
+Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, resuelve el tier, renderiza `v8` con el `project_metadata`, el resumen y el tier, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
 
 **Tres memorias y un historial.** Lo que recuerda una sesión está en cuatro sitios, y cada uno va a una parte del prompt:
 
@@ -202,7 +202,7 @@ El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`:
 
 `POST /api/v1/sessions/{id}/estimate-acb` es el turno de una sesión con un segundo LLM que audita la estimación antes de responder. Tres papeles:
 
-- **Actor**: el estimador de siempre (`v7`), con el historial, el resumen, los metadatos y el tier.
+- **Actor**: el estimador de siempre (`v8`), con el historial, el resumen, los metadatos y el tier.
 - **Critic**: otro LLM (`CRITIC_MODEL`, prompt `critic/v2`) que recibe la transcripción, el `project_metadata`, el tier, el nivel de detalle y el borrador, y devuelve un `CriticFeedback` estructurado, nunca texto libre. No toca la sesión ni decide nada.
 - **Boss**: código (`runBoss` en `app/services/boss.ts`), sin LLM. Lee el veredicto y decide.
 
@@ -256,7 +256,7 @@ La respuesta es la de `/estimate` más `acb`:
 - `CRITIC_MODEL` vacío es `LLM_MODEL`, no `gpt-4o-mini` fijo, porque con Anthropic u OpenRouter ese nombre no existe.
 - Un borrador fuera de alcance no se sintetiza. Python le subiría la confianza a 30 y le quitaría el "Out of scope:".
 - Al historial va el prompt renderizado sin feedback, como en `/estimate`. Python guarda la transcripción en bruto en el turno ACB y el prompt en el normal.
-- `v7` es una versión nueva para los dos endpoints. En Python, `v3` también sirve a los dos.
+- `v7` y `v8` son versiones nuevas para los dos endpoints. En Python, `v3` también sirve a los dos.
 - No hay `math_error`. Python lo mantiene en el prompt y en el enum, pero aquí zod impone las sumas y el Critic solo lo usaba para falsos positivos.
 
 ## Evals
@@ -266,7 +266,7 @@ La respuesta es la de `/estimate` más `acb`:
 `evals/golden_dataset.es.json` es la copia calibrada para este estimador, y la que usa `pnpm eval` por defecto. Son los mismos 16 casos, con los mismos ids, transcripciones (en inglés), rangos de semanas y tecnologías, y una regla fija que no mira lo que responde el modelo (si no, el eval sería tautológico):
 
 - **Coste**: los dos extremos de `expected_cost_range_eur` por 0,8, la razón de tarifas. El prompt de Python cobra 62,50 €/h de desarrollador (y 50 €/h de diseño); `v7` cobra 50 €/h todo. Para las mismas horas, aquí sale un 20 % menos.
-- **Fases**: `expected_phase_count_range` es el rango que `v7` pide para el `detail_level` del caso: `summary` 3-5, `medium` 5-8, `detailed` 8-15. Python no fija fases por nivel de detalle (las acota por tier), y `v7` dice que el número lo marca el nivel de detalle.
+- **Fases**: `expected_phase_count_range` es el rango que `v7` pide para el `detail_level` del caso: `summary` 3-5, `medium` 5-8, `detailed` 8-15. Python no fija fases por nivel de detalle (las acota por tier), y `v7` dice que el número lo marca el nivel de detalle. `v8` pide los mismos rangos y el turno los impone (ver [Salida estructurada](#salida-estructurada)); la regla del dataset no ha cambiado.
 - **Términos**: `expected_in_summary` traducido a lo que diría una respuesta en español ("mobile" → "móvil", "patient" → "paciente", "booking" → "reserva"). Un término puede ser una lista de formas equivalentes, y basta una: `["RGPD", "GDPR"]`, `["onboarding", "incorporación"]`, `["streaming", "tiempo real"]`. Los nombres de tecnologías no cambian.
 
 El archivo lleva la regla en su campo `calibration`, y un test (`tests/evals-metrics.test.ts`) la recalcula desde el de Python: si alguien ajusta un rango a mano, falla.
@@ -291,15 +291,26 @@ Cada métrica da 1 o 0 (`score`), con el motivo en `details`. Si los guardarraí
 
 **En vivo** (`openai/gpt-4o-mini` como actor y como Critic, los 16 casos, una pasada por fila):
 
-| Dataset y Critic | Modo | Casos que pasan todo | `schema_adherence` | `cost_bounds` | `content_recall` | Mediana por caso | Coste |
+| Prompt, dataset y Critic | Modo | Casos que pasan todo | `schema_adherence` | `cost_bounds` | `content_recall` | Mediana por caso | Coste |
 |---|---|---|---|---|---|---|---|
-| original, `critic/v1` (antes) | `actor` | 2/16 | 15/16 | 2/16 | 11/16 | 7,4 s | 0,011 $ (34 llamadas) |
-| original, `critic/v1` (antes) | `acb` | 2/16 | 15/16 | 3/16 | 12/16 | 31,6 s | 0,046 $ (123 llamadas) |
-| original (control, el mismo día que las de abajo) | `actor` | 3/16 | 15/16 | 4/16 | 10/16 | 8,0 s | 0,011 $ (35 llamadas) |
-| calibrado | `actor` | 4/16 | 13/16 | 4/16 | 16/16 | 7,8 s | 0,011 $ (35 llamadas) |
-| calibrado, `critic/v2` | `acb` | 4/16 | 12/16 | 4/16 | 16/16 | 15,7 s | 0,024 $ (72 llamadas) |
+| `v7`, original, `critic/v1` (antes) | `actor` | 2/16 | 15/16 | 2/16 | 11/16 | 7,4 s | 0,011 $ (34 llamadas) |
+| `v7`, original, `critic/v1` (antes) | `acb` | 2/16 | 15/16 | 3/16 | 12/16 | 31,6 s | 0,046 $ (123 llamadas) |
+| `v7`, original (control, el mismo día que las de abajo) | `actor` | 3/16 | 15/16 | 4/16 | 10/16 | 8,0 s | 0,011 $ (35 llamadas) |
+| `v7`, calibrado | `actor` | 4/16 | 13/16 | 4/16 | 16/16 | 7,8 s | 0,011 $ (35 llamadas) |
+| `v7`, calibrado, `critic/v2` | `acb` | 4/16 | 12/16 | 4/16 | 16/16 | 15,7 s | 0,024 $ (72 llamadas) |
+| `v8`, original | `actor` | 5/16 | 10/16 | 8/16 | 10/16 | 7,5 s | 0,016 $ (39 llamadas) |
+| `v8`, calibrado | `actor` | 9/16 | 15/16 | 9/16 | 15/16 | 6,6 s | 0,020 $ (45 llamadas) |
+| `v8`, calibrado, `critic/v2` | `acb` | 8/16 | 16/16 | 9/16 | 14/16 | 17,3 s | 0,037 $ (92 llamadas) |
 
 Es una pasada por fila: entre las dos del original en modo actor hay un caso de diferencia en `cost_bounds` y otro en `content_recall`, y ese es el ruido.
+
+Con `v8` en el calibrado, `cost_bounds` pasa de 4 a 9 en los dos modos y `schema_adherence` de 13 y 12 a 15 y 16. El caso que falta en `actor` no es un fallo de fases: es un 502 (ver abajo), que cuenta como fallo en las tres métricas.
+
+- **Coste**: suben todos los proyectos medianos y grandes, y ahora pasan el CRM, la fidelización, el ETL, el portal con NDA y el marketplace. Siguen por abajo seis de los grandes (`actor`): HIPAA 38.000 € (rango 48.000-200.000), GDPR 26.000 (40.000-160.000), microservicios 22.000 (32.000-160.000), Kafka 18.400 (24.000-112.000), fintech 46.000 (64.000-280.000) y el editor 21.000 (32.000-120.000). Los pequeños no se pasan por arriba: la reserva y el MVP de 2 semanas siguen dentro.
+- **Duración**: esos seis también fallan en semanas, pero ahora la duración sale de las horas. En una pasada aparte con el resultado entero, la fintech dio 960 h con 5 personas y 10 semanas (el mínimo con todos a la vez es 6), los microservicios 576 h con 3 y 8, y el editor 480 h con 4 y 6. Con 5 personas a 32 h/semana, las 14 semanas que pide la fintech son unas 2.240 h: la duración corta es la misma falta de horas. El modelo no dice las semanas en el summary, aunque `v8` lo pide.
+- **Fases**: ningún caso calibrado sale con un número de fases fuera de rango; los que lo intentan (4 fases en `medium`, 5-7 en `detailed`) vuelven al modelo y lo corrigen. En el original `schema_adherence` baja de 15 a 10: los `detailed` salen con 9-12 fases y el rango de Python para ellos es 4-8. Es lo que `v8` pide; el dataset calibrado es el que usa los rangos de este prompt.
+- **Reintentos**: en `actor`, 31 llamadas de estimación para 16 casos, 17 sin validar (con `v7`, 20 y 5); solo 7 de 15 validan a la primera (con `v7`, 10). La regla de fases salta en 5 casos, y en 4 el reintento rompe las sumas y hace falta otro. En `case-003` (onboarding, `medium`) el segundo intento repite cuatro veces las mismas sumas mal (248 h frente a 288) y agota los 6 intentos: 502, donde `v7` daba una respuesta de 4 fases. Otros 5 casos fallan las sumas a la primera sin que salte la regla de fases; con `v7` el log no guardaba el motivo, así que no se puede comparar. El system crece unos 970 tokens (de 1.764 a 2.736 de media en el primer intento), así que una estimación cuesta casi el doble: 0,020 $ frente a 0,011 $ en `actor` y 0,037 $ frente a 0,024 $ en `acb`. La mediana baja, pero la media sube de 8,2 a 11,5 s en `actor` y de 17,0 a 24,7 s en `acb`, por los reintentos.
+- **`acb`**: `content_recall` baja a 14 (falta "ETL" en el ETL y "paciente" en HIPAA); en `actor` no falta ninguno. Con una pasada no se distingue del ruido. El caso vago vuelve a salir estimado (12.000 €) y el Critic lo acepta, como con `v7`.
 
 - **`content_recall`** sube de 10-12/16 a 16/16 en los dos modos. Los fallos del original eran solo de idioma: "mobile", "onboarding", "patient", "booking", "microservices" y "streaming" no salen en una respuesta en español.
 - **`schema_adherence`** baja de 15 a 13 y 12. Ahora falla en tres o cuatro de los seis casos `detailed` (GDPR, microservicios y fintech; en `acb`, también Kafka), con 6 o 7 fases cuando `v7` pide entre 8 y 15. Es un fallo real de `v7` con `gpt-4o-mini`: no sigue su propia regla de fases en el nivel detallado. En la pasada de control, con el rango de Python (4-8), esos casos pasaban, y el que fallaba era el editor (`medium`, 7 fases con 3-6), que con el rango de `v7` (5-8) ya pasa.
@@ -320,6 +331,8 @@ La respuesta del modelo es un JSON con este esquema (`EstimationResult` en `app/
 | `team` | Equipo recomendado |
 
 Cada proveedor recibe el esquema con su formato nativo: `response_format` (`zodResponseFormat`, json_schema estricto) en OpenAI y `output_config.format` (`zodOutputFormat`) en Anthropic. Eso garantiza la forma. Las reglas que cruzan campos (las sumas, y que `confidence_pct < 30` implique `Out of scope:`) solo las comprueba zod. Si la respuesta no las cumple, o no es JSON, se le devuelve al modelo con los errores y lo vuelve a intentar, hasta `STRUCTURED_MAX_ATTEMPTS` (por defecto 6). Al agotarlos, 502.
+
+En los turnos de sesión (`/estimate` y `/estimate-acb`) el esquema es `SessionEstimationResult[detail_level]`: el mismo, más el número de fases que pide `v8` para el nivel de detalle (`summary` 3-5, `medium` 5-8, `detailed` 8-15, en `PHASE_COUNT`). Si no cae en el rango, el error (`Con detail_level "detailed" tiene que haber entre 8 y 15 fases y hay 6: divide las fases más grandes…`) vuelve al modelo como cualquier otro, y ese reintento se paga. Un fuera de alcance (`confidence_pct < 30` o `Out of scope:`) queda exento: es una sola fase. `/estimate` sigue con `EstimationResult`, porque `v3` no fija las fases. Cada `llm_call` con `valid: false` lleva en `errors` por qué no validó.
 
 Los `partial` salen de `partialParse`, el parser de JSON incompleto que trae el SDK de OpenAI, aplicado al texto acumulado del intento. Solo se emite un `partial` cuando el objeto cambia.
 
@@ -343,7 +356,7 @@ Si el modelo se niega a responder (`refusal`), cuenta como un intento fallido: s
 
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v7`, la primera con `<project_metadata>`, `<resumen_conversacion>`, `<audience>` y `<critic_feedback>`.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v8`, que tiene `<project_metadata>`, `<resumen_conversacion>`, `<audience>` y `<critic_feedback>` (desde `v7`) y los ejemplos y la regla de duración de `v8`.
 
 | Versión | Qué cambia |
 |---|---|
@@ -353,7 +366,8 @@ Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por
 | `v4` | El bloque `<project_metadata>` con los hechos de la sesión, que el modelo trata como establecidos. Fuera de una sesión el bloque va vacío |
 | `v5` | El bloque `<resumen_conversacion>` con el resumen de los turnos que salieron de la ventana, y que los turnos anclados se respetan. Fuera de una sesión el bloque va vacío |
 | `v6` | El bloque `<audience>`, con una rama por tier: a quién va la estimación y cómo enfocarla. Fuera de una sesión el tier es `default` |
-| `v7` | El bloque `<critic_feedback>` al final del user, con los issues que marcó el Critic, solo cuando el Boss vuelve a llamar al actor ([Actor-Critic-Boss](#actor-critic-boss)). Sin feedback renderiza igual que `v6`, así que su huella es la misma; el bloque lo congela `tests/prompts/estimation-v7.test.ts`. Es la versión de los turnos de una sesión |
+| `v7` | El bloque `<critic_feedback>` al final del user, con los issues que marcó el Critic, solo cuando el Boss vuelve a llamar al actor ([Actor-Critic-Boss](#actor-critic-boss)). Sin feedback renderiza igual que `v6`, así que su huella es la misma; el bloque lo congela `tests/prompts/estimation-v7.test.ts`. Fue la versión de los turnos de una sesión hasta `v8` |
+| `v8` | Solo cambia el system. Cuatro ejemplos de referencia nuevos de 190, 536, 1.176 y 1.912 h (9.500-95.600 €), en vez de tres de 148-268 h, cada uno con las personas y las semanas de cada fase. Ninguno es un caso del dataset golden: `tests/prompts/estimation-v8.test.ts` lo comprueba, y encuentra que el primer ejemplo de `v7` (CSV de ventas por SFTP a un warehouse) era `case-004`. La duración ya no es "estimada": cada persona rinde 32 h/semana, una fase dura sus horas entre (personas × 32) y `duration_weeks` es la suma de las fases, con las que van a la vez contadas una vez. Los rangos de fases son los de `v7`, y el turno los impone. Es la versión de los turnos de una sesión |
 
 Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`. `v1` y `v2` piden Markdown, así que con la salida estructurada su respuesta suele acabar en 502: quedan publicadas como historia y para el A/B de la sesión 4.
 
@@ -411,7 +425,7 @@ Al publicar otra versión del prompt o cambiar de modelo, los buckets viejos se 
 **Sesiones: solo el primer turno.** Sin historial ni `project_metadata`, el modelo recibiría lo mismo que con `/estimate`: un system y un solo mensaje. La respuesta depende solo del formulario, así que el primer turno puede salir de las dos cachés.
 
 - Se embebe la transcripción; los adjuntos y el tier van al bucket por hash, como los proyectos de referencia.
-- El bucket lleva `v7`, así que nunca se mezcla con `/estimate` (`v3`).
+- El bucket lleva `v8`, así que nunca se mezcla con `/estimate` (`v3`).
 - En el primer turno la ventana está vacía, y como nunca se vacía una vez llena, tampoco hay turnos anclados ni resumen.
 - Lo que sale de la caché entra al historial (y se mira si ancla) y pasa por el extractor de `project_metadata` como cualquier respuesta: esa llamada sí se hace.
 - Desde el segundo turno la respuesta depende de la conversación: sin caché.
