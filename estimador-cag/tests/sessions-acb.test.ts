@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
-import { type CriticFeedback, CriticFeedback as CriticFeedbackSchema, EstimationResult } from "../app/schemas.ts";
+import { type CriticFeedback, CriticFeedback as CriticFeedbackSchema, EstimationResult, SessionEstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { type ChatPrompt } from "../app/services/providers.ts";
 import { EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
@@ -30,7 +30,7 @@ function makeApp(reviews: CriticFeedback[]) {
   });
   const settings = parseSettings({ OPENAI_API_KEY: "fake", BOSS_MAX_ITERATIONS: "2" });
   const app = createApp({ settings, estimator: createEstimator({ settings, provider }) });
-  const actorPrompts = () => provider.calls.filter(({ format }) => format === EstimationResult).map(({ prompt }) => prompt);
+  const actorPrompts = () => provider.calls.filter(({ format }) => format === SessionEstimationResult[FORM.detail_level]).map(({ prompt }) => prompt);
   return { app, actorPrompts };
 }
 

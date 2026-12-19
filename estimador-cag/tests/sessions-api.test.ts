@@ -6,7 +6,7 @@ import { parseSettings } from "../app/config.ts";
 import { createSemanticCache } from "../app/cache/semantic.ts";
 import { MemoryStore } from "../app/cache/store.ts";
 import { createApp } from "../app/main.ts";
-import { EstimationResult } from "../app/schemas.ts";
+import { CriticFeedback, EstimationResult, SessionEstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { type ChatPrompt, withFallback } from "../app/services/providers.ts";
 import { ConversationSummary, EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
@@ -64,7 +64,7 @@ function makeApp(provider: RespondingProvider, env: Record<string, string> = {})
   const semanticCache = createSemanticCache({ store, embed, embeddingModel: "fake-embeddings", ...settings.semanticCache });
   const app = createApp({ settings, estimator: createEstimator({ settings, provider: withFallback(provider), store, semanticCache }) });
   const calls = (schema: unknown) => provider.calls.filter(({ format }) => format === schema).map(({ prompt }) => prompt);
-  return { app, estimations: () => calls(EstimationResult), summaries: () => calls(ConversationSummary).map(firstUser) };
+  return { app, estimations: () => calls(SessionEstimationResult[FORM.detail_level]), summaries: () => calls(ConversationSummary).map(firstUser) };
 }
 
 async function createSession(app: ReturnType<typeof createApp>): Promise<string> {
@@ -332,7 +332,8 @@ test("en el primer turno los adjuntos cuentan: con otro anexo no hay acierto, au
 });
 
 test("los turnos de una sesión (v7) no comparten caché con /estimate (v3)", async () => {
-  const { app, estimations } = makeApp(fakeLLM());
+  const provider = fakeLLM();
+  const { app, estimations } = makeApp(provider);
   await turn(app, await createSession(app), FIRST);
   const response = await app.request("/api/v1/estimate", {
     method: "POST",
@@ -340,7 +341,9 @@ test("los turnos de una sesión (v7) no comparten caché con /estimate (v3)", as
     body: JSON.stringify({ description: FIRST, ...FORM }),
   });
   assert.equal((await response.json()).cached, null);
-  assert.equal(estimations().length, 2);
+  // El turno valida con el esquema de su nivel de detalle; /estimate, con EstimationResult.
+  assert.equal(estimations().length, 1);
+  assert.equal(provider.calls.filter(({ format }) => format === EstimationResult).length, 1);
 });
 
 test("el tier: sin elegirlo lo deciden las reglas, elegido gana, y el panel ve el del último turno y su regla", async () => {
@@ -376,3 +379,35 @@ test("en el primer turno el tier cuenta: con otro tier no hay acierto en ninguna
   // Con el mismo tier, la paráfrasis sí sale de la semántica.
   assert.equal((await (await turn(app, await createSession(app), FIRST_PARAPHRASE)).json()).cached, "semantic");
 });
+
+/** FAKE_RESULT con n fases de 10 h: mismos totales si n = 8. */
+const withPhases = (n: number): EstimationResult => ({
+  ...FAKE_RESULT,
+  phases: Array.from({ length: n }, (_, i) => ({ name: `Fase ${i + 1}`, hours: 10, cost_eur: 500, summary: "Lo que incluye la fase y sus supuestos." })),
+  total_hours: n * 10,
+  total_cost_eur: n * 500,
+});
+
+for (const path of ["estimate", "estimate-acb"]) {
+  test(`${path} con detail_level detailed: 5 fases vuelven al modelo con el error y sale el reintento de 8; con 8 a la primera no se reintenta`, async () => {
+    for (const [answers, calls] of [[[FAKE_RESULT, withPhases(8)], 2], [[withPhases(8)], 1]] as const) {
+      const queue = [...answers];
+      const provider = new RespondingProvider((_prompt, format) => {
+        if (format === ProjectMetadata) return JSON.stringify(EMPTY_METADATA);
+        if (format === CriticFeedback) return JSON.stringify({ verdict: "accept", issues: [], confidence_in_review: 90 });
+        return JSON.stringify(queue.length > 1 ? queue.shift() : queue[0]);
+      });
+      const settings = parseSettings({ OPENAI_API_KEY: "fake" });
+      const app = createApp({ settings, estimator: createEstimator({ settings, provider }) });
+      const body = new FormData();
+      for (const [key, value] of Object.entries({ ...FORM, detail_level: "detailed", transcript: FIRST })) body.set(key, value);
+      const response = await app.request(`/api/v1/sessions/${await createSession(app)}/${path}`, { method: "POST", body });
+
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).result.phases.length, 8);
+      const estimations = provider.calls.filter(({ format }) => format === SessionEstimationResult.detailed);
+      assert.equal(estimations.length, calls);
+      if (calls === 2) assert.match(lastUser(estimations[1]!.prompt), /detail_level "detailed" tiene que haber entre 8 y 15 fases y hay 5/);
+    }
+  });
+}

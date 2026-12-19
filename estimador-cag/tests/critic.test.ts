@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
 import { renderCriticPrompt } from "../app/prompts/loader.ts";
-import { CriticFeedback, EstimationResult } from "../app/schemas.ts";
+import { CriticFeedback, type EstimationResult, SessionEstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
 import { FAKE_RESULT, RespondingProvider } from "./fake-provider.ts";
@@ -41,7 +41,7 @@ test("el prompt del Critic lleva la transcripción literal, lo que se sabe del p
   assert.ok(user.includes(`<transcripcion_original>\n${transcript}\n</transcripcion_original>`));
   assert.ok(user.includes("- project_name: Nimbus\n- assumed_team_size: 3\n- mentioned_technologies: React, Postgres\n- agreed_scope: aún sin acordar"));
   assert.ok(user.includes("Tier de la audiencia: pm\nNivel de detalle: detailed"));
-  assert.ok(user.includes("- índice 0: Diseño | 20 h | 1000 EUR\n  summary: Wireframes y diseño visual de las páginas.\n- índice 1: Desarrollo | 60 h"));
+  assert.ok(user.includes("- índice 0: Diseño | 20 h | 1000 EUR\n  summary: Wireframes y diseño visual de las páginas.\n- índice 1: Desarrollo | 30 h"));
   assert.ok(user.includes("total_hours: 80\ntotal_cost_eur: 4000\nduration_weeks: 3"));
   for (const text of [system, user]) assert.doesNotMatch(text, /\{\{|\{%|%\}|\}\}/);
 
@@ -51,10 +51,18 @@ test("el prompt del Critic lleva la transcripción literal, lo que se sabe del p
 
 // Una versión publicada del Critic no se edita, se copia a la siguiente (como las de estimation, en templates.test.ts).
 const CRITIC_PUBLISHED: Record<string, string> = { v1: "79c8fb5ef83256eb", v2: "7408cb9f9674912c" };
+// La estimación con la que se tomaron esas huellas: el FAKE_RESULT de dos fases de entonces.
+const FINGERPRINT_RESULT: EstimationResult = {
+  ...FAKE_RESULT,
+  phases: [
+    { name: "Diseño", hours: 20, cost_eur: 1000, summary: "Wireframes y diseño visual de las páginas." },
+    { name: "Desarrollo", hours: 60, cost_eur: 3000, summary: "Maquetación, formulario de contacto y blog." },
+  ],
+};
 
 test("las versiones publicadas del Critic no han cambiado, y v2 ya no revisa las sumas", () => {
   const render = (version: string) =>
-    renderCriticPrompt({ transcript: "CRM para el equipo comercial", metadata: EMPTY_METADATA, tier: "default", detail_level: "medium", result: FAKE_RESULT }, version);
+    renderCriticPrompt({ transcript: "CRM para el equipo comercial", metadata: EMPTY_METADATA, tier: "default", detail_level: "medium", result: FINGERPRINT_RESULT }, version);
   for (const [version, expected] of Object.entries(CRITIC_PUBLISHED)) {
     assert.equal(render(version).hash, expected, `critic/${version} está publicada: copia la carpeta a la versión siguiente y cambia esa`);
   }
@@ -92,7 +100,7 @@ test("el Critic recibe su prompt con el esquema CriticFeedback, y con CRITIC_MOD
   assert.equal(shared.body.acb.iterations[0].critic_confidence, 90);
 
   const separate = await acbTurn(accept, { separateCritic: true });
-  assert.deepEqual(separate.provider.calls.map(({ format }) => format), [EstimationResult, ProjectMetadata]);
+  assert.deepEqual(separate.provider.calls.map(({ format }) => format), [SessionEstimationResult[FORM.detail_level], ProjectMetadata]);
   assert.deepEqual(separate.criticProvider!.calls.map(({ format }) => format), [CriticFeedback]);
 });
 

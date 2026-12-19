@@ -12,13 +12,18 @@ import { loadDataset, ORIGINAL_DATASET } from "../evals/metrics.ts";
 import { formatRow, formatSummary, type Mode, runEval } from "../evals/run.ts";
 import { RespondingProvider } from "./fake-provider.ts";
 
-/** Cumple todo lo que espera case-001 (CRM con React y Postgres, 3-6 fases, 15.000-80.000 €, 4-16 semanas) y nada más. */
+/**
+ * Cumple todo lo que espera case-001 (CRM con React y Postgres, 3-6 fases, 15.000-80.000 €, 4-16 semanas) y nada más.
+ * Con 5 fases también cumple las de medium (5-8), que el turno de sesión impone.
+ */
 const CRM: EstimationResult = {
   summary: "CRM Nimbus para el equipo comercial, en React y Postgres.",
   confidence_pct: 75,
   phases: [
     { name: "Descubrimiento", hours: 60, cost_eur: 3_000, summary: "Talleres con el equipo comercial." },
-    { name: "Construcción", hours: 400, cost_eur: 20_000, summary: "Contactos, pipeline de deals y actividades." },
+    { name: "Contactos", hours: 160, cost_eur: 8_000, summary: "Fichas de contactos y empresas." },
+    { name: "Pipeline", hours: 160, cost_eur: 8_000, summary: "Pipeline de deals y actividades." },
+    { name: "Informes", hours: 80, cost_eur: 4_000, summary: "Informes básicos de ventas." },
     { name: "Despliegue", hours: 140, cost_eur: 7_000, summary: "Migración de datos y puesta en producción." },
   ],
   total_hours: 600,

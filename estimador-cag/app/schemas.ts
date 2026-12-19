@@ -91,6 +91,31 @@ export const EstimationResult = z
   })
   .openapi("EstimationResult");
 
+/** Cuántas fases pide para cada nivel de detalle el prompt de las sesiones, con las mismas cifras. */
+export const PHASE_COUNT: Record<DetailLevel, readonly [min: number, max: number]> = { summary: [3, 5], medium: [5, 8], detailed: [8, 15] };
+
+/**
+ * EstimationResult más el número de fases del nivel de detalle, para los turnos de sesión. Va aparte porque
+ * /estimate sigue con prompts (v3) que no fijan las fases. Un fuera de alcance queda exento: es una sola fase.
+ */
+const withPhaseCount = (detailLevel: DetailLevel) => {
+  const [min, max] = PHASE_COUNT[detailLevel];
+  return EstimationResult.superRefine(({ phases, confidence_pct, summary }, ctx) => {
+    if (confidence_pct < LOW_CONFIDENCE_THRESHOLD || summary.startsWith(OUT_OF_SCOPE_PREFIX)) return;
+    if (phases.length >= min && phases.length <= max) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["phases"],
+      message: `Con detail_level "${detailLevel}" tiene que haber entre ${min} y ${max} fases y hay ${phases.length}: ${phases.length < min ? "divide las fases más grandes" : "agrupa las más pequeñas"} y vuelve a cuadrar los totales`,
+    });
+  });
+};
+export const SessionEstimationResult = {
+  summary: withPhaseCount("summary"),
+  medium: withPhaseCount("medium"),
+  detailed: withPhaseCount("detailed"),
+} satisfies Record<DetailLevel, z.ZodType<EstimationResult>>;
+
 export const CacheKind = z.enum(["exact", "semantic"]).openapi("CacheKind");
 
 export const EstimationResponse = z

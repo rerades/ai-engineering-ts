@@ -18,7 +18,7 @@ import {
   renderMetadataExtractionPrompt,
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
-import { type BossTrace, type CacheKind, CriticFeedback, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
+import { type BossTrace, type CacheKind, CriticFeedback, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD, SessionEstimationResult } from "../schemas.ts";
 import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
 import { type Actor, runBoss } from "./boss.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
@@ -149,7 +149,7 @@ export function createEstimator({
     using = provider,
   ): AsyncGenerator<StructuredEvent<T>> {
     const started = performance.now();
-    const logAttempt = (attempt: number, valid: boolean, completion: Completion) =>
+    const logAttempt = (attempt: number, valid: boolean, completion: Completion, errors?: string[]) =>
       log("info", "llm_call", {
         ...context,
         attempt,
@@ -161,10 +161,11 @@ export function createEstimator({
         cost_usd: completion.costUsd,
         latency_ms: elapsedMs(started),
         cache_hit: false,
+        ...(errors && { errors }), // por qué no validó: cada reintento se paga
       });
     try {
       for await (const event of streamStructured(using, chat, schema, maxAttempts)) {
-        if (event.kind === "retry") logAttempt(event.attempt, false, event.completion);
+        if (event.kind === "retry") logAttempt(event.attempt, false, event.completion, event.errors);
         else if (event.kind === "result") logAttempt(event.attempts, true, event.completion);
         yield event;
       }
@@ -318,7 +319,8 @@ export function createEstimator({
       summary_chars: history.summary?.length ?? 0,
       metadata_empty: isEmpty(session.metadata),
     };
-    return { transcript, description, form, tier, prompt, render, context };
+    // El prompt de las sesiones fija cuántas fases van por nivel de detalle: si no las cumple, se reintenta.
+    return { transcript, description, form, tier, prompt, render, context, schema: SessionEstimationResult[form.detail_level] };
   }
 
   /**
@@ -393,7 +395,7 @@ export function createEstimator({
         ({ result, kind: cached } = cache.hit);
       } else {
         const chat = history.toChatPrompt(prompt.system, prompt.user);
-        result = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)));
+        result = enforceScope(await finalValue(structuredCall(chat, started.schema, settings.structuredMaxAttempts, context)));
         await cache?.save(result);
       }
       // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
@@ -409,7 +411,7 @@ export function createEstimator({
         const prompt = feedback ? started.render(feedback) : started.prompt;
         const chat = session.history.toChatPrompt(prompt.system, prompt.user);
         const actorContext = { ...context, prompt_hash: prompt.hash, acb_role: "actor" };
-        const draft = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, actorContext)));
+        const draft = enforceScope(await finalValue(structuredCall(chat, started.schema, settings.structuredMaxAttempts, actorContext)));
         log("info", "acb_actor_draft", {
           session_id: session.id,
           with_critic_feedback: feedback !== null,
