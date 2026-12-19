@@ -12,15 +12,15 @@ import { fileURLToPath } from "node:url";
 import nunjucks from "nunjucks";
 
 import { log } from "../log.ts";
-import type { EstimationRequest, EstimationResult } from "../schemas.ts";
+import type { CriticFeedback, DetailLevel, EstimationRequest, EstimationResult } from "../schemas.ts";
 import { EMPTY_METADATA, type ProjectMetadata, type Tier, type Turn } from "../sessions.ts";
 
 export const DEFAULT_PROMPT_VERSION = "v3";
 /**
- * Las sesiones necesitan <project_metadata> (desde v4), <resumen_conversacion> (desde v5) y <audience> (desde v6):
- * no siguen a PROMPT_VERSION.
+ * Las sesiones necesitan <project_metadata> (desde v4), <resumen_conversacion> (desde v5), <audience> (desde v6) y
+ * <critic_feedback> (desde v7): no siguen a PROMPT_VERSION.
  */
-export const SESSION_PROMPT_VERSION = "v6";
+export const SESSION_PROMPT_VERSION = "v7";
 
 const PROMPTS_DIR = new URL(".", import.meta.url);
 
@@ -52,7 +52,8 @@ function render(dir: string, version: string, context: object): RenderedPrompt {
 
 /**
  * `metadata` solo lo usan las versiones con bloque <project_metadata> (v4+), `summary` las que tienen
- * <resumen_conversacion> (v5+) y `tier` las que tienen <audience> (v6+); fuera de una sesión van vacíos (default).
+ * <resumen_conversacion> (v5+), `tier` las que tienen <audience> (v6+) y `criticFeedback` las que tienen
+ * <critic_feedback> (v7+); fuera de una sesión van vacíos (default), y el feedback solo llega en Actor-Critic-Boss.
  */
 export function renderEstimationPrompt(
   request: EstimationRequest,
@@ -60,8 +61,20 @@ export function renderEstimationPrompt(
   metadata: ProjectMetadata = EMPTY_METADATA,
   summary: string | null = null,
   tier: Tier = "default",
+  criticFeedback: CriticFeedback | null = null,
 ): RenderedPrompt {
-  return render(`estimation/${version}`, version, { ...request, metadata, summary, tier });
+  return render(`estimation/${version}`, version, { ...request, metadata, summary, tier, critic_feedback: criticFeedback });
+}
+
+/** El prompt del Critic: lo que dijo el cliente, lo que se sabe del proyecto, para quién es y la estimación a auditar. */
+export function renderCriticPrompt(context: {
+  transcript: string;
+  metadata: ProjectMetadata;
+  tier: Tier;
+  detail_level: DetailLevel;
+  result: EstimationResult;
+}): RenderedPrompt {
+  return render("critic/v1", "critic/v1", context);
 }
 
 /** El prompt del extractor de project_metadata: los hechos que ya había y el último turno. */

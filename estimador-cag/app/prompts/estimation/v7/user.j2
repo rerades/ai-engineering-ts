@@ -1,0 +1,34 @@
+{% set project_types = {
+  "mobile_app": "App móvil",
+  "web_saas": "Aplicación web SaaS",
+  "internal_tool": "Herramienta interna",
+  "data_pipeline": "Pipeline de datos"
+} %}
+Estima este proyecto.
+
+Tipo de proyecto: {{ project_types[project_type] }}
+
+<descripcion>
+{{ description }}
+</descripcion>
+{% if reference_projects | length %}
+
+Proyectos parecidos que ya hicimos, con sus horas reales. Úsalos para calibrar:
+
+<proyectos_referencia>
+{% for project in reference_projects %}
+- {{ project.name }} ({{ project.hours }} horas): {{ project.summary }}
+{% endfor %}
+</proyectos_referencia>
+{% endif %}
+{% if critic_feedback %}
+
+Un auditor independiente ha revisado una versión anterior de tu estimación. Corrige estos problemas en la respuesta nueva y no repitas los mismos errores:
+
+<critic_feedback>
+{% for issue in critic_feedback.issues %}
+- [{{ issue.severity }}] {{ issue.category }} en `{{ issue.field_path }}`: {{ issue.description }}{% if issue.suggested_fix %} (corrección sugerida: {{ issue.suggested_fix }}){% endif %}
+
+{% endfor %}
+</critic_feedback>
+{% endif %}

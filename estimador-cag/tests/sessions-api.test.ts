@@ -103,7 +103,7 @@ test("dos turnos enlazados: project_metadata crece tras cada uno y el segundo sy
 
   const first = await turn(app, id, "Proyecto Faro: una app en React Native con Firebase para reservar amarres");
   assert.equal(first.status, 200);
-  assert.deepEqual(await first.json(), { result: FAKE_RESULT, prompt_version: "v6", cached: null });
+  assert.deepEqual(await first.json(), { result: FAKE_RESULT, prompt_version: "v7", cached: null });
   const afterFirst = await state(app, id);
   assert.equal(afterFirst.turns, 1);
   assert.deepEqual(afterFirst.project_metadata, { ...EMPTY_METADATA, project_name: "Proyecto Faro", mentioned_technologies: ["React Native", "Firebase"] });
@@ -302,7 +302,7 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
 
   // Otra sesión, mismo primer turno: la misma petición que la anterior, sin llamar al modelo que estima.
   const exact = await createSession(app);
-  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v6", cached: "exact" });
+  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v7", cached: "exact" });
   const semantic = await createSession(app);
   assert.equal((await (await turn(app, semantic, FIRST_PARAPHRASE)).json()).cached, "semantic");
   assert.equal(estimations().length, 1);
@@ -331,7 +331,7 @@ test("en el primer turno los adjuntos cuentan: con otro anexo no hay acierto, au
   assert.equal(estimations().length, 2);
 });
 
-test("los turnos de una sesión (v6) no comparten caché con /estimate (v3)", async () => {
+test("los turnos de una sesión (v7) no comparten caché con /estimate (v3)", async () => {
   const { app, estimations } = makeApp(fakeLLM());
   await turn(app, await createSession(app), FIRST);
   const response = await app.request("/api/v1/estimate", {
