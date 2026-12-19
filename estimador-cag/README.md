@@ -34,8 +34,8 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
 | `app/prompts/metadata_extraction/v1/` | El prompt del extractor de `project_metadata` |
 | `app/prompts/conversation_summary/v1/` | El prompt del resumidor de los turnos que salen de la ventana |
-| `app/prompts/critic/v1/` | El prompt del Critic de Actor-Critic-Boss |
-| `evals/` | `golden_dataset.json` (16 casos de la versión Python), `metrics.ts` (las métricas deterministas) y `run.ts` (`pnpm eval`) |
+| `app/prompts/critic/` | El prompt del Critic de Actor-Critic-Boss, versionado como los de estimación (`v2` por defecto) |
+| `evals/` | `golden_dataset.json` (16 casos de la versión Python), `golden_dataset.es.json` (los mismos, calibrados para este estimador), `metrics.ts` (las métricas deterministas) y `run.ts` (`pnpm eval`) |
 | `app/static/index.html` | La conversación, la memoria del proyecto, el historial (ventana, turnos anclados y resumen) y métricas de la última llamada |
 | `app/static/client.ts` | Lógica de la conversación, tipada con el contrato del servicio. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
 | `scripts/calibrate-semantic.ts` | Matriz de similitud de unas descripciones con el modelo de embeddings real, para elegir `SEMANTIC_CACHE_THRESHOLD` |
@@ -203,7 +203,7 @@ El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`:
 `POST /api/v1/sessions/{id}/estimate-acb` es el turno de una sesión con un segundo LLM que audita la estimación antes de responder. Tres papeles:
 
 - **Actor**: el estimador de siempre (`v7`), con el historial, el resumen, los metadatos y el tier.
-- **Critic**: otro LLM (`CRITIC_MODEL`, prompt `critic/v1`) que recibe la transcripción, el `project_metadata`, el tier, el nivel de detalle y el borrador, y devuelve un `CriticFeedback` estructurado, nunca texto libre. No toca la sesión ni decide nada.
+- **Critic**: otro LLM (`CRITIC_MODEL`, prompt `critic/v2`) que recibe la transcripción, el `project_metadata`, el tier, el nivel de detalle y el borrador, y devuelve un `CriticFeedback` estructurado, nunca texto libre. No toca la sesión ni decide nada.
 - **Boss**: código (`runBoss` en `app/services/boss.ts`), sin LLM. Lee el veredicto y decide.
 
 ```bash
@@ -212,7 +212,7 @@ curl http://localhost:8000/api/v1/sessions/$ID/estimate-acb \
   --form-string project_type=mobile_app --form-string detail_level=detailed --form-string output_format=phases_table
 ```
 
-**El `CriticFeedback`.** `verdict` (`accept`, `needs_iteration` o `reject`), hasta 12 `issues` y `confidence_in_review` (0-100). Cada issue tiene `category` (`math_error`, `hallucination`, `scope_mismatch`, `phase_imbalance`, `missing_assumption`, `unrealistic_estimate`, `tier_mismatch`), `severity` (`critical`, `major`, `minor`), `field_path` (`total_cost_eur`, `phases[2].hours`…), `description` y `suggested_fix` (o null). zod valida dos reglas: `needs_iteration` exige un issue `critical` o `major` (con solo `minor`, otra vuelta no compensa y el veredicto es `accept`), y `reject` exige al menos un issue.
+**El `CriticFeedback`.** `verdict` (`accept`, `needs_iteration` o `reject`), hasta 12 `issues` y `confidence_in_review` (0-100). Cada issue tiene `category` (`hallucination`, `scope_mismatch`, `phase_imbalance`, `missing_assumption`, `unrealistic_estimate`, `tier_mismatch`), `severity` (`critical`, `major`, `minor`), `field_path` (`total_cost_eur`, `phases[2].hours`…), `description` y `suggested_fix` (o null). zod valida dos reglas: `needs_iteration` exige un issue `critical` o `major` (con solo `minor`, otra vuelta no compensa y el veredicto es `accept`), y `reject` exige al menos un issue. No hay categoría para las sumas: `EstimationResult` ya obliga a que las fases sumen `total_hours` y `total_cost_eur`, así que un error de cuentas del Critic solo podría ser un falso positivo (ver «En vivo», más abajo). Los dos proveedores imponen el esquema en la salida estructurada, así que el modelo no puede emitir otra categoría.
 
 **Las decisiones del Boss.** Cada ronda es una llamada al actor y otra al Critic:
 
@@ -232,11 +232,12 @@ La respuesta es la de `/estimate` más `acb`:
 ```json
 "acb": {
   "iterations": [
-    { "iteration": 0, "decision_after": "iterate", "critic_verdict": "needs_iteration", "critic_confidence": 80,
-      "issue_summary": ["[critical] math_error @ total_hours", "[major] unrealistic_estimate @ total_cost_eur"] }
+    { "iteration": 0, "decision_after": "iterate", "critic_verdict": "needs_iteration", "critic_confidence": 85,
+      "issue_summary": ["[major] missing_assumption @ phases", "[minor] scope_mismatch @ summary"] },
+    { "iteration": 1, "decision_after": "accept", "critic_verdict": "accept", "critic_confidence": 85, "issue_summary": [] }
   ],
-  "final_decision": "synthesize",
-  "iterations_run": 3
+  "final_decision": "accept",
+  "iterations_run": 2
 }
 ```
 
@@ -247,22 +248,32 @@ La respuesta es la de `/estimate` más `acb`:
 | `CRITIC_MODEL` | `LLM_MODEL` | El modelo del Critic, con el mismo proveedor (y el mismo respaldo) que `LLM_MODEL` |
 | `BOSS_MAX_ITERATIONS` | `3` | Rondas de actor + critic. Tres son un borrador y dos reintentos dirigidos; con dos, el actor no suele arreglar todo en su único reintento |
 
-**En vivo** (`openai/gpt-4o-mini` como actor y como Critic, una muestra): una app de fidelización con presupuesto cerrado, nivel detallado. Hizo tres rondas y acabó en `synthesize`, en 38 s y 0,0035 $ (7 llamadas: 3 borradores, uno con un reintento de esquema, 3 del Critic y el extractor), frente a unos 9 s y 0,0008 $ de `/estimate`. El Critic marcó `unrealistic_estimate` (16.000-20.000 € con un presupuesto cerrado de 30.000 €), que es razonable, pero también un `math_error` falso en cada ronda: "las fases suman 400 h y total_hours es 400 h". zod ya garantiza las sumas, así que en este esquema un `math_error` siempre es un falso positivo, y con `gpt-4o-mini` como Critic llega a la respuesta como salvedad.
+**En vivo** (`openai/gpt-4o-mini` como actor y como Critic, una muestra): una app de fidelización con presupuesto cerrado, nivel detallado. Hizo tres rondas y acabó en `synthesize`, en 38 s y 0,0035 $ (7 llamadas: 3 borradores, uno con un reintento de esquema, 3 del Critic y el extractor), frente a unos 9 s y 0,0008 $ de `/estimate`. El Critic marcó `unrealistic_estimate` (16.000-20.000 € con un presupuesto cerrado de 30.000 €), que es razonable, pero también un `math_error` falso en cada ronda: "las fases suman 400 h y total_hours es 400 h". zod ya garantiza las sumas, así que en este esquema un `math_error` siempre es un falso positivo, y con `gpt-4o-mini` como Critic llegaba a la respuesta como salvedad. `critic/v2` quita esa comprobación y le dice al Critic que el código ya verifica las sumas, y `math_error` ya no está en el enum. Con v2, en los 16 casos del eval (ver «Evals»), el Critic acepta a la primera en 13 de los 15 que llegan al modelo, uno más en la segunda ronda y uno acaba en `synthesize` (el de microservicios). En otra pasada de ese caso, el Critic marcó un `missing_assumption` major (fases sin supuestos con nivel detallado), el actor lo arregló y la segunda ronda acabó en `accept`: es la traza del ejemplo de arriba. Un test (`critic.test.ts`) comprueba que un `math_error` no llega ni al Boss ni a la respuesta.
 
-**Diferencias con la versión Python.** El mecanismo es el mismo (un endpoint aparte, el mismo esquema, las mismas decisiones y los mismos límites). Cambian cinco cosas:
+**Diferencias con la versión Python.** El mecanismo es el mismo (un endpoint aparte, el mismo esquema salvo `math_error`, las mismas decisiones y los mismos límites). Cambian seis cosas:
 
-- `critic/v1` y las salvedades están en español, y las heurísticas usan los campos de este esquema (horas y `total_hours`, `duration_weeks`, tarifa de 50 €/h). El Critic recibe también el nivel de detalle, que su regla de `missing_assumption` necesita y que Python no le pasa.
+- `critic/v2` y las salvedades están en español, y las heurísticas usan los campos de este esquema (horas y `total_hours`, `duration_weeks`, tarifa de 50 €/h). El Critic recibe también el nivel de detalle, que su regla de `missing_assumption` necesita y que Python no le pasa.
 - `CRITIC_MODEL` vacío es `LLM_MODEL`, no `gpt-4o-mini` fijo, porque con Anthropic u OpenRouter ese nombre no existe.
 - Un borrador fuera de alcance no se sintetiza. Python le subiría la confianza a 30 y le quitaría el "Out of scope:".
 - Al historial va el prompt renderizado sin feedback, como en `/estimate`. Python guarda la transcripción en bruto en el turno ACB y el prompt en el normal.
 - `v7` es una versión nueva para los dos endpoints. En Python, `v3` también sirve a los dos.
+- No hay `math_error`. Python lo mantiene en el prompt y en el enum, pero aquí zod impone las sumas y el Critic solo lo usaba para falsos positivos.
 
 ## Evals
 
 `evals/golden_dataset.json` son los 16 casos de la versión Python, sin tocar y en inglés: 14 proyectos de los cuatro tipos, seis de ellos con un tier esperado (NDA, HIPAA, GDPR, un equipo de dos, microservicios y una fintech), y dos fuera de alcance (uno vago y una prompt injection). Cada caso trae rangos holgados, no cifras exactas: el modelo tiene margen legítimo para dimensionar una fase, y lo que se busca son regresiones obvias.
 
+`evals/golden_dataset.es.json` es la copia calibrada para este estimador, y la que usa `pnpm eval` por defecto. Son los mismos 16 casos, con los mismos ids, transcripciones (en inglés), rangos de semanas y tecnologías, y una regla fija que no mira lo que responde el modelo (si no, el eval sería tautológico):
+
+- **Coste**: los dos extremos de `expected_cost_range_eur` por 0,8, la razón de tarifas. El prompt de Python cobra 62,50 €/h de desarrollador (y 50 €/h de diseño); `v7` cobra 50 €/h todo. Para las mismas horas, aquí sale un 20 % menos.
+- **Fases**: `expected_phase_count_range` es el rango que `v7` pide para el `detail_level` del caso: `summary` 3-5, `medium` 5-8, `detailed` 8-15. Python no fija fases por nivel de detalle (las acota por tier), y `v7` dice que el número lo marca el nivel de detalle.
+- **Términos**: `expected_in_summary` traducido a lo que diría una respuesta en español ("mobile" → "móvil", "patient" → "paciente", "booking" → "reserva"). Un término puede ser una lista de formas equivalentes, y basta una: `["RGPD", "GDPR"]`, `["onboarding", "incorporación"]`, `["streaming", "tiempo real"]`. Los nombres de tecnologías no cambian.
+
+El archivo lleva la regla en su campo `calibration`, y un test (`tests/evals-metrics.test.ts`) la recalcula desde el de Python: si alguien ajusta un rango a mano, falla.
+
 ```bash
-pnpm eval                                          # modo actor, los 16 casos, contra el proveedor de .env
+pnpm eval                                          # modo actor, los 16 casos calibrados, contra el proveedor de .env
+pnpm eval --original                               # el dataset de Python, tal cual
 pnpm eval --mode acb --limit 5 --output /tmp/acb.json
 pnpm eval --http http://localhost:8000             # contra un servidor ya arrancado (con sus cachés)
 pnpm eval | grep -v '^{'                           # solo la tabla: los logs de la app también van a stdout
@@ -274,18 +285,26 @@ Cada caso es el primer turno de una sesión nueva, en `/estimate` (`actor`) o en
 |---|---|
 | `schema_adherence` | Las fases suman `total_cost_eur` y `total_hours`, un `confidence_pct` < 30 empieza por "Out of scope:" y el número de fases cae en `expected_phase_count_range`. zod ya impone las dos primeras: esto avisa si alguna regresa |
 | `cost_bounds` | `total_cost_eur` y `duration_weeks` dentro de `expected_cost_range_eur` y `expected_duration_weeks_range`. Si el caso espera fuera de alcance, el sobre de `enforceScope`: 0 € y 1 semana |
-| `content_recall` | Cada término de `expected_in_summary` y al menos uno de `expected_technologies_any_of` aparecen en el summary o en el nombre o el summary de alguna fase, sin distinguir mayúsculas. No aplica a los fuera de alcance |
+| `content_recall` | Cada término de `expected_in_summary` (o una de sus formas, si es una lista) y al menos uno de `expected_technologies_any_of` aparecen en el summary o en el nombre o el summary de alguna fase, sin distinguir mayúsculas. No aplica a los fuera de alcance |
 
 Cada métrica da 1 o 0 (`score`), con el motivo en `details`. Si los guardarraíles de entrada rechazan (400) un caso que espera fuera de alcance, cuenta como su sobre (`prompt_version: "guardrail/prompt_injection"`): es el resultado esperado. `expected_tier` está en el dataset, pero ninguna métrica lo comprueba, tampoco en Python. Los tests (`tests/evals-*.test.ts`) corren el runner con un proveedor falso; `pnpm eval` es lo único que gasta tokens.
 
-**En vivo** (`openai/gpt-4o-mini`, los 16 casos, una pasada por modo):
+**En vivo** (`openai/gpt-4o-mini` como actor y como Critic, los 16 casos, una pasada por fila):
 
-| Modo | Casos que pasan todo | `schema_adherence` | `cost_bounds` | `content_recall` | Mediana por caso | Coste |
-|---|---|---|---|---|---|---|
-| `actor` | 2/16 | 15/16 | 2/16 | 11/16 | 7,4 s | 0,011 $ (34 llamadas) |
-| `acb` | 2/16 | 15/16 | 3/16 | 12/16 | 31,6 s | 0,046 $ (123 llamadas) |
+| Dataset y Critic | Modo | Casos que pasan todo | `schema_adherence` | `cost_bounds` | `content_recall` | Mediana por caso | Coste |
+|---|---|---|---|---|---|---|---|
+| original, `critic/v1` (antes) | `actor` | 2/16 | 15/16 | 2/16 | 11/16 | 7,4 s | 0,011 $ (34 llamadas) |
+| original, `critic/v1` (antes) | `acb` | 2/16 | 15/16 | 3/16 | 12/16 | 31,6 s | 0,046 $ (123 llamadas) |
+| original (control, el mismo día que las de abajo) | `actor` | 3/16 | 15/16 | 4/16 | 10/16 | 8,0 s | 0,011 $ (35 llamadas) |
+| calibrado | `actor` | 4/16 | 13/16 | 4/16 | 16/16 | 7,8 s | 0,011 $ (35 llamadas) |
+| calibrado, `critic/v2` | `acb` | 4/16 | 12/16 | 4/16 | 16/16 | 15,7 s | 0,024 $ (72 llamadas) |
 
-Los dos que pasan son los fuera de alcance. Casi todo lo demás falla `cost_bounds` por abajo: el CRM sale en 9.000 € con un rango de 15.000-80.000 €, el portal HIPAA en 12.500 € con 60.000-250.000 €. Los rangos son los de Python y este prompt estima con `gpt-4o-mini` entre dos y seis veces menos, así que la métrica está midiendo esa diferencia de calibración, no un fallo puntual. `content_recall` falla porque el dataset espera términos en inglés ("mobile", "patient", "booking", "microservices") y aquí el prompt pide los textos en español. `schema_adherence` solo falla por el número de fases: con `medium` el prompt pide 5-8 y el caso admite 3-6. En `acb`, 14 de los 16 casos acabaron en `synthesize`, uno en `accept` y el de la injection no llegó al modelo. El Critic casi nunca acepta, y ACB cuesta 4 veces más y tarda 4 veces más sin mover las métricas. El dataset no se ha adaptado: es el de Python, tal cual.
+Es una pasada por fila: entre las dos del original en modo actor hay un caso de diferencia en `cost_bounds` y otro en `content_recall`, y ese es el ruido.
+
+- **`content_recall`** sube de 10-12/16 a 16/16 en los dos modos. Los fallos del original eran solo de idioma: "mobile", "onboarding", "patient", "booking", "microservices" y "streaming" no salen en una respuesta en español.
+- **`schema_adherence`** baja de 15 a 13 y 12. Ahora falla en tres o cuatro de los seis casos `detailed` (GDPR, microservicios y fintech; en `acb`, también Kafka), con 6 o 7 fases cuando `v7` pide entre 8 y 15. Es un fallo real de `v7` con `gpt-4o-mini`: no sigue su propia regla de fases en el nivel detallado. En la pasada de control, con el rango de Python (4-8), esos casos pasaban, y el que fallaba era el editor (`medium`, 7 fases con 3-6), que con el rango de `v7` (5-8) ya pasa.
+- **`cost_bounds`** sigue en 4/16. En `actor` pasan los dos fuera de alcance, la reserva de la cafetería y el MVP de 2 semanas; en `acb`, el CRM en lugar del caso vago. Todos los demás fallan por abajo, y la tarifa no lo explica. El portal HIPAA sale en 13.500-15.700 € (270-314 h) con un rango calibrado de 48.000-200.000 €; la fintech, en 16.000-20.500 € con 64.000-280.000 €. El límite son los ejemplos de calibración del prompt. Los tres de `v7` (`examples.j2`) son de 148, 154 y 268 h (7.400-13.400 €), y el modelo dimensiona cerca de ellos. Los de Python son de 360 y 800 h (22.500-52.000 €), y sus rangos salen de ahí. La duración también falla por abajo en los proyectos grandes (8 semanas para HIPAA con 10-26): Python manda sumar las semanas de las fases en secuencia, y `v7` solo pide una "duración estimada". No se ha aflojado ningún rango: medir esa diferencia es lo que tiene que hacer el eval.
+- **`acb` con `critic/v2`**: 14 de los 15 casos que llegan al modelo acaban en `accept` (13 a la primera) y uno en `synthesize`, frente a 1 y 14 con `critic/v1`. Ningún `accept` es el respaldo por fallo del Critic: hay 18 `critic_completed` para 18 rondas y ningún `critic_failed_fallback_accept`. Cuesta la mitad (0,024 $ frente a 0,046 $) y tarda la mitad (15,7 s frente a 31,6 s), y sigue costando el doble que `actor`. No mueve las métricas: acepta costes que el dataset da por bajos. Lo más probable, sin medirlo, es que su regla de `unrealistic_estimate` compare contra la tarifa de 50 €/h y el equipo que propone el actor, no contra lo que suele costar un proyecto así. En esta pasada, además, el actor estimó el caso vago (3.000 €, 4 semanas) en vez de declararlo fuera de alcance, y el Critic lo aceptó. En modo `actor` ese caso pasó.
 
 ## Salida estructurada
 
@@ -444,7 +463,7 @@ Cada render de plantilla escribe además un `prompt_rendered` con `prompt_versio
 ```bash
 pnpm test         # cachés, contrato de la API, plantillas y lo que mandan los SDK por HTTP, sin llamar a ningún LLM
 pnpm typecheck
-pnpm eval         # el dataset golden contra el LLM de verdad: gasta tokens (ver Evals)
+pnpm eval         # el dataset golden calibrado contra el LLM de verdad: gasta tokens (ver Evals)
 docker compose up -d && REDIS_URL=redis://localhost:6379 pnpm test   # también RedisStore, contra Redis Stack de verdad
 ```
 
