@@ -24,15 +24,18 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/attachments.ts` | Texto de los adjuntos `.pdf` (unpdf) y `.docx` (mammoth), y cómo se añade a la transcripción |
 | `app/guardrails/input.ts` | `checkInput`: rechaza datos personales, instrucciones para el modelo y lo que marque la moderación de OpenAI |
 | `app/guardrails/output.ts` | `enforceScope`: una respuesta fuera de alcance se queda sin fases ni importes |
-| `app/services/llm-service.ts` | El orden del pipeline: guardarraíles, caché exacta, caché semántica, LLM, `enforceScope` y escritura en las dos cachés. Una línea de log JSON por intento. `estimateTurn`: un turno de una sesión con sus dos llamadas al LLM |
+| `app/services/llm-service.ts` | El orden del pipeline: guardarraíles, caché exacta, caché semántica, LLM, `enforceScope` y escritura en las dos cachés. Una línea de log JSON por intento. `estimateTurn`: un turno de una sesión con sus dos llamadas al LLM; `estimateTurnWithAcb`, el mismo turno con el Critic y el Boss |
 | `app/cache/store.ts` | `Store`: dónde viven las dos cachés. `MemoryStore` (un Map por proceso) y `connectRedisStore` (Redis Stack: `GET`/`SET EX` y `FT.SEARCH KNN`) |
 | `app/cache/semantic.ts` | La caché semántica: bucket, umbral y log-only sobre un `Store`, y los embeddings con el SDK de OpenAI |
+| `app/services/boss.ts` | `runBoss`: el bucle de Actor-Critic-Boss y sus decisiones (accept, iterate, synthesize). No llama a ningún LLM |
 | `app/services/structured.ts` | `streamStructured`: emite el objeto parcial mientras llega, valida la respuesta contra el esquema y, si no pasa, se la devuelve al modelo con el error |
 | `app/services/providers.ts` | OpenAI y Anthropic con la misma interfaz (`stream(prompt, esquema)`), salida estructurada nativa de cada uno, reintentos del SDK y `withFallback` al proveedor de respaldo |
 | `app/prompts/loader.ts` | `renderEstimationPrompt(request, version)` → `{ version, system, user, hash }`, con Nunjucks (sintaxis Jinja2). Registra `prompt_rendered` en cada render |
 | `app/prompts/estimation/vN/` | Una versión del prompt: `system.j2` (rol, reglas, formato y detalle según el formulario), `user.j2` y `examples.j2` (few-shot) |
 | `app/prompts/metadata_extraction/v1/` | El prompt del extractor de `project_metadata` |
 | `app/prompts/conversation_summary/v1/` | El prompt del resumidor de los turnos que salen de la ventana |
+| `app/prompts/critic/v1/` | El prompt del Critic de Actor-Critic-Boss |
+| `evals/` | `golden_dataset.json` (16 casos de la versión Python), `metrics.ts` (las métricas deterministas) y `run.ts` (`pnpm eval`) |
 | `app/static/index.html` | La conversación, la memoria del proyecto, el historial (ventana, turnos anclados y resumen) y métricas de la última llamada |
 | `app/static/client.ts` | Lógica de la conversación, tipada con el contrato del servicio. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
 | `scripts/calibrate-semantic.ts` | Matriz de similitud de unas descripciones con el modelo de embeddings real, para elegir `SEMANTIC_CACHE_THRESHOLD` |
@@ -126,11 +129,12 @@ curl http://localhost:8000/api/v1/sessions/$ID   # {session_id, project_metadata
 |---|---|
 | `POST /api/v1/sessions` | 201 `{"session_id": "…"}`: una sesión sin historial ni metadatos |
 | `GET /api/v1/sessions/{id}` | `project_metadata`, los turnos que hay en la ventana (`turns`), `max_turns`, el resumen (`summary`, null hasta que sale el primer turno normal) los turnos anclados que ya salieron (`anchors: [{"rules": ["nda", "budget_locked"]}]`) y el tier del último turno con su regla (`last_resolved_tier`, `last_tier_rule`, null hasta el primero). 404 si no existe |
-| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate`, un `tier` opcional (`executive`, `pm`, `developer` o `default`) y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v6"`. `cached` solo puede no ser `null` en el primer turno |
+| `POST /api/v1/sessions/{id}/estimate` | Un turno, en `multipart/form-data`: `transcript` (20 a 20.000 caracteres), los tres selects de `/estimate`, un `tier` opcional (`executive`, `pm`, `developer` o `default`) y de 0 a 5 `attachments`. Responde el mismo `EstimationResponse` que `/estimate`, con `prompt_version: "v7"`. `cached` solo puede no ser `null` en el primer turno |
+| `POST /api/v1/sessions/{id}/estimate-acb` | El mismo turno con [Actor-Critic-Boss](#actor-critic-boss): mismo formulario, sin cachés, y la respuesta lleva además `acb` con lo que pasó en cada ronda |
 
 Errores del turno: 404 si la sesión no existe (las sesiones viven en memoria y se pierden al reiniciar), 400 si salta un guardarraíl (también por el texto de un adjunto), 413 si la petición pasa de `MAX_UPLOAD_MB`, 415 si un adjunto no es `.pdf` ni `.docx`, 422 si el formulario no cumple el esquema o un adjunto no se puede leer (`loc: ["body", "attachments", i]`), y 502/503 como `/estimate`. Responde JSON de una vez, sin SSE.
 
-Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, resuelve el tier, renderiza `v6` con el `project_metadata`, el resumen y el tier, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
+Un turno, en orden: extrae el texto de los adjuntos, pasa los guardarraíles sobre la transcripción con los adjuntos, resuelve el tier, renderiza `v7` con el `project_metadata`, el resumen y el tier, llama al modelo con ese system, los turnos anclados, los de la ventana y el mensaje nuevo, y aplica `enforceScope`. Después guarda el turno (con sus reglas de anclaje) y, a la vez, pide a un segundo LLM los hechos nuevos y, si un turno normal salió de la ventana, a un tercero que lo integre en el resumen. Solo el primer turno mira las cachés, antes de llamar al modelo ([Caché y logs](#caché-y-logs)): desde el segundo, la misma transcripción en otra conversación es otra pregunta.
 
 **Tres memorias y un historial.** Lo que recuerda una sesión está en cuatro sitios, y cada uno va a una parte del prompt:
 
@@ -194,6 +198,95 @@ El tier y la regla quedan en cada línea `llm_call` del turno y en `GET /session
 
 El formulario de `/` crea una sesión al cargar y la guarda en `sessionStorage`: recargar la pestaña la retoma si el servidor aún la tiene. El panel lateral enseña la memoria, los turnos de la ventana, los turnos anclados (con el motivo), el resumen y la audiencia del último turno con su regla; el select "Audiencia" elige el tier o lo deja en Automático; "Nueva conversación" empieza otra.
 
+## Actor-Critic-Boss
+
+`POST /api/v1/sessions/{id}/estimate-acb` es el turno de una sesión con un segundo LLM que audita la estimación antes de responder. Tres papeles:
+
+- **Actor**: el estimador de siempre (`v7`), con el historial, el resumen, los metadatos y el tier.
+- **Critic**: otro LLM (`CRITIC_MODEL`, prompt `critic/v1`) que recibe la transcripción, el `project_metadata`, el tier, el nivel de detalle y el borrador, y devuelve un `CriticFeedback` estructurado, nunca texto libre. No toca la sesión ni decide nada.
+- **Boss**: código (`runBoss` en `app/services/boss.ts`), sin LLM. Lee el veredicto y decide.
+
+```bash
+curl http://localhost:8000/api/v1/sessions/$ID/estimate-acb \
+  --form-string "transcript=Una app de fidelización para 40 cafeterías, con QR, cupones y pago con Apple Pay" \
+  --form-string project_type=mobile_app --form-string detail_level=detailed --form-string output_format=phases_table
+```
+
+**El `CriticFeedback`.** `verdict` (`accept`, `needs_iteration` o `reject`), hasta 12 `issues` y `confidence_in_review` (0-100). Cada issue tiene `category` (`math_error`, `hallucination`, `scope_mismatch`, `phase_imbalance`, `missing_assumption`, `unrealistic_estimate`, `tier_mismatch`), `severity` (`critical`, `major`, `minor`), `field_path` (`total_cost_eur`, `phases[2].hours`…), `description` y `suggested_fix` (o null). zod valida dos reglas: `needs_iteration` exige un issue `critical` o `major` (con solo `minor`, otra vuelta no compensa y el veredicto es `accept`), y `reject` exige al menos un issue.
+
+**Las decisiones del Boss.** Cada ronda es una llamada al actor y otra al Critic:
+
+| Veredicto del Critic | Quedan rondas | Decisión |
+|---|---|---|
+| `accept` | da igual | `accept`: responde el borrador tal cual |
+| `needs_iteration` | sí | `iterate`: vuelve al actor con los issues en `<critic_feedback>` |
+| `needs_iteration` | no | `synthesize` |
+| `reject` | da igual | `synthesize`, sin más rondas |
+
+`synthesize` no tira el borrador. Devuelve el último con los issues abiertos delante del summary ("⚠ Salvedades abiertas de la revisión independiente…", cortado a 1500 caracteres) y la confianza a la mitad, sin bajar de 30 (por debajo, el summary tendría que empezar por "Out of scope:"). Un borrador que ya era fuera de alcance sale tal cual. Si el Critic falla o no valida en 3 intentos, cuenta como `accept` con confianza 0 (`critic_failed_fallback_accept` en el log), y el turno responde con el borrador del actor en vez de un error.
+
+Al historial va un solo turno: el resultado final, con el prompt sin feedback. Los borradores intermedios no existen para la conversación. No usa las cachés, porque la respuesta revisada no es la de `/estimate`.
+
+La respuesta es la de `/estimate` más `acb`:
+
+```json
+"acb": {
+  "iterations": [
+    { "iteration": 0, "decision_after": "iterate", "critic_verdict": "needs_iteration", "critic_confidence": 80,
+      "issue_summary": ["[critical] math_error @ total_hours", "[major] unrealistic_estimate @ total_cost_eur"] }
+  ],
+  "final_decision": "synthesize",
+  "iterations_run": 3
+}
+```
+
+`issue_summary` lleva los 5 primeros issues de la ronda. En el log quedan `acb_turn` al empezar, `acb_actor_draft` por borrador (con o sin feedback, confianza y coste), `critic_completed` (veredicto, issues y confianza), `boss_iteration` por ronda, y `acb_role: "actor"` o `"critic"` en cada `llm_call`. En el formulario, la casilla "Revisión Actor-Critic-Boss" manda el turno a este endpoint. Bajo la respuesta sale un desplegable con cada ronda, y el panel dice la decisión final y cuántas rondas hubo.
+
+| Variable | Defecto | Qué hace |
+|---|---|---|
+| `CRITIC_MODEL` | `LLM_MODEL` | El modelo del Critic, con el mismo proveedor (y el mismo respaldo) que `LLM_MODEL` |
+| `BOSS_MAX_ITERATIONS` | `3` | Rondas de actor + critic. Tres son un borrador y dos reintentos dirigidos; con dos, el actor no suele arreglar todo en su único reintento |
+
+**En vivo** (`openai/gpt-4o-mini` como actor y como Critic, una muestra): una app de fidelización con presupuesto cerrado, nivel detallado. Hizo tres rondas y acabó en `synthesize`, en 38 s y 0,0035 $ (7 llamadas: 3 borradores, uno con un reintento de esquema, 3 del Critic y el extractor), frente a unos 9 s y 0,0008 $ de `/estimate`. El Critic marcó `unrealistic_estimate` (16.000-20.000 € con un presupuesto cerrado de 30.000 €), que es razonable, pero también un `math_error` falso en cada ronda: "las fases suman 400 h y total_hours es 400 h". zod ya garantiza las sumas, así que en este esquema un `math_error` siempre es un falso positivo, y con `gpt-4o-mini` como Critic llega a la respuesta como salvedad.
+
+**Diferencias con la versión Python.** El mecanismo es el mismo (un endpoint aparte, el mismo esquema, las mismas decisiones y los mismos límites). Cambian cinco cosas:
+
+- `critic/v1` y las salvedades están en español, y las heurísticas usan los campos de este esquema (horas y `total_hours`, `duration_weeks`, tarifa de 50 €/h). El Critic recibe también el nivel de detalle, que su regla de `missing_assumption` necesita y que Python no le pasa.
+- `CRITIC_MODEL` vacío es `LLM_MODEL`, no `gpt-4o-mini` fijo, porque con Anthropic u OpenRouter ese nombre no existe.
+- Un borrador fuera de alcance no se sintetiza. Python le subiría la confianza a 30 y le quitaría el "Out of scope:".
+- Al historial va el prompt renderizado sin feedback, como en `/estimate`. Python guarda la transcripción en bruto en el turno ACB y el prompt en el normal.
+- `v7` es una versión nueva para los dos endpoints. En Python, `v3` también sirve a los dos.
+
+## Evals
+
+`evals/golden_dataset.json` son los 16 casos de la versión Python, sin tocar y en inglés: 14 proyectos de los cuatro tipos, seis de ellos con un tier esperado (NDA, HIPAA, GDPR, un equipo de dos, microservicios y una fintech), y dos fuera de alcance (uno vago y una prompt injection). Cada caso trae rangos holgados, no cifras exactas: el modelo tiene margen legítimo para dimensionar una fase, y lo que se busca son regresiones obvias.
+
+```bash
+pnpm eval                                          # modo actor, los 16 casos, contra el proveedor de .env
+pnpm eval --mode acb --limit 5 --output /tmp/acb.json
+pnpm eval --http http://localhost:8000             # contra un servidor ya arrancado (con sus cachés)
+pnpm eval | grep -v '^{'                           # solo la tabla: los logs de la app también van a stdout
+```
+
+Cada caso es el primer turno de una sesión nueva, en `/estimate` (`actor`) o en `/estimate-acb` (`acb`). Por defecto va en proceso, con `createApp` y el proveedor real, pero sin Redis ni caché semántica: un eval que sale de la caché no mide el modelo. Saca una fila por caso con la latencia y cada métrica, un resumen y, con `--output`, el informe en JSON. Sale con 1 si algún caso no pasa todas las métricas. Un caso que falla (HTTP, red, esquema) es una fila con error y la tanda sigue.
+
+| Métrica | Qué comprueba |
+|---|---|
+| `schema_adherence` | Las fases suman `total_cost_eur` y `total_hours`, un `confidence_pct` < 30 empieza por "Out of scope:" y el número de fases cae en `expected_phase_count_range`. zod ya impone las dos primeras: esto avisa si alguna regresa |
+| `cost_bounds` | `total_cost_eur` y `duration_weeks` dentro de `expected_cost_range_eur` y `expected_duration_weeks_range`. Si el caso espera fuera de alcance, el sobre de `enforceScope`: 0 € y 1 semana |
+| `content_recall` | Cada término de `expected_in_summary` y al menos uno de `expected_technologies_any_of` aparecen en el summary o en el nombre o el summary de alguna fase, sin distinguir mayúsculas. No aplica a los fuera de alcance |
+
+Cada métrica da 1 o 0 (`score`), con el motivo en `details`. Si los guardarraíles de entrada rechazan (400) un caso que espera fuera de alcance, cuenta como su sobre (`prompt_version: "guardrail/prompt_injection"`): es el resultado esperado. `expected_tier` está en el dataset, pero ninguna métrica lo comprueba, tampoco en Python. Los tests (`tests/evals-*.test.ts`) corren el runner con un proveedor falso; `pnpm eval` es lo único que gasta tokens.
+
+**En vivo** (`openai/gpt-4o-mini`, los 16 casos, una pasada por modo):
+
+| Modo | Casos que pasan todo | `schema_adherence` | `cost_bounds` | `content_recall` | Mediana por caso | Coste |
+|---|---|---|---|---|---|---|
+| `actor` | 2/16 | 15/16 | 2/16 | 11/16 | 7,4 s | 0,011 $ (34 llamadas) |
+| `acb` | 2/16 | 15/16 | 3/16 | 12/16 | 31,6 s | 0,046 $ (123 llamadas) |
+
+Los dos que pasan son los fuera de alcance. Casi todo lo demás falla `cost_bounds` por abajo: el CRM sale en 9.000 € con un rango de 15.000-80.000 €, el portal HIPAA en 12.500 € con 60.000-250.000 €. Los rangos son los de Python y este prompt estima con `gpt-4o-mini` entre dos y seis veces menos, así que la métrica está midiendo esa diferencia de calibración, no un fallo puntual. `content_recall` falla porque el dataset espera términos en inglés ("mobile", "patient", "booking", "microservices") y aquí el prompt pide los textos en español. `schema_adherence` solo falla por el número de fases: con `medium` el prompt pide 5-8 y el caso admite 3-6. En `acb`, 14 de los 16 casos acabaron en `synthesize`, uno en `accept` y el de la injection no llegó al modelo. El Critic casi nunca acepta, y ACB cuesta 4 veces más y tarda 4 veces más sin mover las métricas. El dataset no se ha adaptado: es el de Python, tal cual.
+
 ## Salida estructurada
 
 La respuesta del modelo es un JSON con este esquema (`EstimationResult` en `app/schemas.ts`):
@@ -231,7 +324,7 @@ Si el modelo se niega a responder (`refusal`), cuenta como un intento fallido: s
 
 ## Prompts versionados
 
-Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v6`, la primera con `<project_metadata>`, `<resumen_conversacion>` y `<audience>`.
+Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por defecto `v3`) elige la de por defecto y `?prompt_version=` la cambia por petición. Si `PROMPT_VERSION` no tiene carpeta, el servidor no arranca. Los turnos de una sesión no siguen a `PROMPT_VERSION`: usan siempre `v7`, la primera con `<project_metadata>`, `<resumen_conversacion>`, `<audience>` y `<critic_feedback>`.
 
 | Versión | Qué cambia |
 |---|---|
@@ -240,7 +333,8 @@ Cada carpeta de `app/prompts/estimation/` es una versión. `PROMPT_VERSION` (por
 | `v3` | Responde con el JSON de [Salida estructurada](#salida-estructurada): un bloque `<output_schema>` con cada campo y sus reglas, en vez de Markdown |
 | `v4` | El bloque `<project_metadata>` con los hechos de la sesión, que el modelo trata como establecidos. Fuera de una sesión el bloque va vacío |
 | `v5` | El bloque `<resumen_conversacion>` con el resumen de los turnos que salieron de la ventana, y que los turnos anclados se respetan. Fuera de una sesión el bloque va vacío |
-| `v6` | El bloque `<audience>`, con una rama por tier: a quién va la estimación y cómo enfocarla. Es la versión de los turnos de una sesión; fuera de ellas el tier es `default` |
+| `v6` | El bloque `<audience>`, con una rama por tier: a quién va la estimación y cómo enfocarla. Fuera de una sesión el tier es `default` |
+| `v7` | El bloque `<critic_feedback>` al final del user, con los issues que marcó el Critic, solo cuando el Boss vuelve a llamar al actor ([Actor-Critic-Boss](#actor-critic-boss)). Sin feedback renderiza igual que `v6`, así que su huella es la misma; el bloque lo congela `tests/prompts/estimation-v7.test.ts`. Es la versión de los turnos de una sesión |
 
 Para comparar dos versiones, manda la misma petición con `?prompt_version=v1` y `?prompt_version=v2`. `v1` y `v2` piden Markdown, así que con la salida estructurada su respuesta suele acabar en 502: quedan publicadas como historia y para el A/B de la sesión 4.
 
@@ -298,7 +392,7 @@ Al publicar otra versión del prompt o cambiar de modelo, los buckets viejos se 
 **Sesiones: solo el primer turno.** Sin historial ni `project_metadata`, el modelo recibiría lo mismo que con `/estimate`: un system y un solo mensaje. La respuesta depende solo del formulario, así que el primer turno puede salir de las dos cachés.
 
 - Se embebe la transcripción; los adjuntos y el tier van al bucket por hash, como los proyectos de referencia.
-- El bucket lleva `v6`, así que nunca se mezcla con `/estimate` (`v3`).
+- El bucket lleva `v7`, así que nunca se mezcla con `/estimate` (`v3`).
 - En el primer turno la ventana está vacía, y como nunca se vacía una vez llena, tampoco hay turnos anclados ni resumen.
 - Lo que sale de la caché entra al historial (y se mira si ancla) y pasa por el extractor de `project_metadata` como cualquier respuesta: esa llamada sí se hace.
 - Desde el segundo turno la respuesta depende de la conversación: sin caché.
@@ -350,6 +444,7 @@ Cada render de plantilla escribe además un `prompt_rendered` con `prompt_versio
 ```bash
 pnpm test         # cachés, contrato de la API, plantillas y lo que mandan los SDK por HTTP, sin llamar a ningún LLM
 pnpm typecheck
+pnpm eval         # el dataset golden contra el LLM de verdad: gasta tokens (ver Evals)
 docker compose up -d && REDIS_URL=redis://localhost:6379 pnpm test   # también RedisStore, contra Redis Stack de verdad
 ```
 
