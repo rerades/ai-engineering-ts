@@ -734,6 +734,41 @@ Sincronizar socios y cuotas con SAP Business One…
       </tbody></table></div>
     <p>Como en la clase, las reglas no entienden negaciones: "no hay NDA" también da <code>executive</code>. Las anclas sí las descartan; aquí equivocarse solo cambia el tono de la respuesta. Al probarlo en el navegador apareció un fallo anterior: un turno sin adjunto acababa en 415, porque el navegador manda el campo de fichero vacío con <code>filename=""</code>. Ya está corregido, con un test que manda ese cuerpo exacto.</p>
 
+    <h3>Un segundo modelo revisa la estimación y el código decide</h3>
+    <p>Actor-Critic-Boss reparte tres papeles. El <strong>actor</strong> es el estimador de siempre. El <strong>Critic</strong> es otro LLM que lee la transcripción, la memoria, el tier y el borrador, y devuelve una revisión estructurada: un veredicto (<code>accept</code>, <code>needs_iteration</code> o <code>reject</code>) y una lista de issues con categoría, gravedad y el campo al que apuntan. El <strong>Boss</strong> no es un modelo: es un bucle de código que lee el veredicto y decide.</p>
+    <div class="table"><table>
+      <thead><tr><th>Veredicto del Critic</th><th>Quedan rondas</th><th>Decisión del Boss</th></tr></thead>
+      <tbody>
+        <tr><th><code>accept</code></th><td>Da igual</td><td>Responde el borrador tal cual.</td></tr>
+        <tr><th><code>needs_iteration</code></th><td>Sí</td><td>Vuelve al actor con los issues en un bloque <code>&lt;critic_feedback&gt;</code> (prompt <code>v7</code>).</td></tr>
+        <tr><th><code>needs_iteration</code></th><td>No</td><td><code>synthesize</code>: el último borrador, con las salvedades abiertas delante del resumen y la confianza a la mitad.</td></tr>
+        <tr><th><code>reject</code></th><td>Da igual</td><td><code>synthesize</code>, sin más rondas.</td></tr>
+      </tbody></table></div>
+    <p>Son como mucho tres rondas (<code>BOSS_MAX_ITERATIONS</code>), y al historial solo va el resultado final: los borradores intermedios no existen para la conversación. Si el Critic falla, cuenta como <code>accept</code> y el usuario recibe el borrador del actor, no un error. Va en un endpoint aparte, <code>/sessions/{id}/estimate-acb</code>, que el formulario usa con la casilla "Revisión Actor-Critic-Boss".</p>
+    <figure>
+      <figcaption>Un solo bucle en el que la última ronda siempre acaba en una decisión, en <a href="https://github.com/rerades/ai-engineering-ts/blob/73088aa/estimador-cag/app/services/boss.ts"><code>boss.ts</code></a></figcaption>
+<pre><code>// ronda = actor(feedback anterior) + critic(borrador)
+// accept → borrador · reject o última ronda → synthesize · si no → iterate</code></pre>
+    </figure>
+    <p>En vivo, con <code>gpt-4o-mini</code> en los dos papeles, una app de fidelización con presupuesto cerrado hizo tres rondas y acabó en <code>synthesize</code>: 38 s y 0,0035 $, frente a unos 9 s y 0,0008 $ de un turno normal. Una de las salvedades era razonable (16.000-20.000 € con un presupuesto de 30.000 €). La otra era falsa y se repitió en cada ronda: un <code>math_error</code> que decía que las fases suman 400 h y el total es 400 h. Aquí zod ya garantiza las sumas, así que cualquier <code>math_error</code> del Critic es un falso positivo, y llega al usuario como salvedad.</p>
+
+    <h3>Los evals dicen si un cambio mejora algo</h3>
+    <p>Un eval es una tanda de casos con lo que se espera de cada uno, corrida contra el modelo real. El dataset golden son los 16 casos de la clase, tal cual y en inglés: 14 proyectos y dos fuera de alcance (uno vago y una prompt injection). No traen cifras exactas, sino rangos, porque lo que se busca son regresiones obvias. Cada caso es el primer turno de una sesión nueva, sin cachés: un eval que sale de la caché no mide el modelo. Se corre con <code>pnpm eval</code>, y con <code>--mode acb</code> por el endpoint con Critic.</p>
+    <div class="table"><table>
+      <thead><tr><th>Métrica (1 o 0)</th><th>Qué comprueba</th></tr></thead>
+      <tbody>
+        <tr><th><code>schema_adherence</code></th><td>Las sumas, el "Out of scope:" con confianza baja y el número de fases dentro del rango.</td></tr>
+        <tr><th><code>cost_bounds</code></th><td>Coste y semanas dentro del rango; en un caso fuera de alcance, 0 € y 1 semana.</td></tr>
+        <tr><th><code>content_recall</code></th><td>Los términos esperados y al menos una de las tecnologías aparecen en el resumen o en las fases.</td></tr>
+      </tbody></table></div>
+    <div class="table"><table>
+      <thead><tr><th>Los 16 casos, en vivo</th><th>Pasan todo</th><th>schema</th><th>cost</th><th>recall</th><th>Mediana</th><th>Coste</th></tr></thead>
+      <tbody>
+        <tr><th><code>actor</code></th><td>2/16</td><td>15/16</td><td>2/16</td><td>11/16</td><td>7,4 s</td><td>0,011 $</td></tr>
+        <tr><th><code>acb</code></th><td>2/16</td><td>15/16</td><td>3/16</td><td>12/16</td><td>31,6 s</td><td>0,046 $</td></tr>
+      </tbody></table></div>
+    <p>Solo pasan los dos fuera de alcance. Pero los números no dicen que el estimador esté roto; dicen que el dataset es de otro estimador. Los rangos de coste son los de la versión Python, y este prompt con <code>gpt-4o-mini</code> estima entre dos y seis veces menos: el CRM sale en 9.000 € con un rango de 15.000-80.000 €. <code>content_recall</code> busca palabras en inglés ("mobile", "booking") en respuestas que aquí se escriben en español. Lo que sí miden bien es ACB: 14 de los 16 casos acabaron en <code>synthesize</code>, y cuesta cuatro veces más y tarda cuatro veces más sin mover ninguna métrica. Sin evals, eso habría parecido una mejora.</p>
+
     <h3>En qué se separa este repositorio de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
@@ -746,6 +781,9 @@ Sincronizar socios y cuotas con SAP Business One…
         <tr><th>Prompt</th><td>La versión v2 del curso, con el bloque <code>&lt;project_metadata&gt;</code>.</td><td><code>v4</code>, una copia de <code>v3</code> con el bloque. Solo la usan las sesiones. <code>/estimate</code> sigue en <code>v3</code>.</td></tr>
         <tr><th>Reglas del tier</th><td>Patrones en inglés; el tier se guarda antes de llamar al modelo.</td><td>Los mismos patrones más sus equivalentes en español; el tier se guarda solo si el turno termina bien.</td></tr>
         <tr><th>Fases por tier</th><td>3-4 para <code>executive</code>, como mucho 4 para <code>pm</code>, 6-8 para <code>developer</code>.</td><td>Las sigue marcando el nivel de detalle. Con las dos instrucciones, el prompt se contradecía.</td></tr>
+        <tr><th>Modelo del Critic</th><td><code>gpt-4o-mini</code> fijo.</td><td>El de <code>LLM_MODEL</code> si no se elige otro: con OpenRouter o Anthropic ese nombre no existe.</td></tr>
+        <tr><th>Borrador fuera de alcance en <code>synthesize</code></th><td>Le sube la confianza a 30 y le quita el "Out of scope:".</td><td>Sale tal cual.</td></tr>
+        <tr><th>Prompt del Critic</th><td>En inglés.</td><td>En español, con los campos de este esquema, y recibe también el nivel de detalle, que su regla de supuestos necesita.</td></tr>
         <tr><th>Cliente</th><td>Streamlit.</td><td>La misma página HTML, que pasa a ser una conversación, con la memoria en el lateral y el botón "Nueva conversación".</td></tr>
         <tr><th>Streaming del turno</th><td>No hay.</td><td>Tampoco. <code>/estimate/stream</code> sigue existiendo, pero los turnos responden JSON de una vez.</td></tr>
       </tbody></table></div>
@@ -759,6 +797,10 @@ Sincronizar socios y cuotas con SAP Business One…
       <p>El <code>system</code> con la memoria, los turnos 2 a 7 y el mensaje del turno 8. El turno 1 ya no está, pero el nombre que se dijo en él sí, porque está en la memoria. Hay un test que envía 8 turnos y lo comprueba.</p></details>
     <details><summary>¿Por qué el tier se decide con reglas y no preguntándole al modelo?</summary>
       <p>Porque se decide en cada turno, antes de estimar: una llamada más añadiría segundos y coste a todos. Y una regla con nombre se puede leer en el log y en el panel, que es lo que hace falta cuando alguien pregunta por qué la respuesta salió en ese tono.</p></details>
+    <details><summary>Si el Critic es otro LLM, ¿por qué la decisión la toma código y no un tercer modelo?</summary>
+      <p>Porque la regla es fija: aceptar, reintentar o cerrar con salvedades según el veredicto y las rondas que quedan. En código se lee, se prueba y nunca gasta una llamada. Un modelo que decidiera podría seguir iterando sin parar.</p></details>
+    <details><summary>Los evals dan 2 de 16. ¿El estimador está mal?</summary>
+      <p>No necesariamente: los rangos y las palabras esperadas vienen de otro prompt y de otro idioma. Un dataset golden hay que calibrarlo con el sistema que mide. Lo que sí vale ya es comparar modos: actor y ACB sacan lo mismo, y ACB cuesta cuatro veces más.</p></details>
     <details><summary>¿Por qué un PDF tiene que pasar los guardrails, si no lo ha escrito el usuario en el formulario?</summary>
       <p>Porque acaba en el mismo prompt. Un adjunto es la forma más cómoda de colar instrucciones: nadie lee un anexo de diez páginas antes de enviarlo.</p></details>
   </div>
@@ -804,6 +846,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Filtro de salida", text: "Fuera de alcance: sin fases ni importes", file: "guardrails/output.ts", from: 4 },
     { name: "Extractor de memoria", text: "Una segunda llamada saca los hechos del turno y los suma a project_metadata", file: "services/llm-service.ts", from: 5 },
     { name: "Resumidor", text: "Integra en el resumen los turnos que salen de la ventana sin ser anclas", file: "services/llm-service.ts", commit: "6993220", from: 5 },
+    { name: "Critic", text: "Con la casilla ACB, otro LLM revisa el borrador y el Boss decide si se acepta, se repite o se cierra con salvedades", file: "services/boss.ts", commit: "73088aa", from: 5 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];
