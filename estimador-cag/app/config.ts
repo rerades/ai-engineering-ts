@@ -42,6 +42,11 @@ const EnvSchema = z
     // Caracteres que entran al prompt de cada adjunto; el resto se corta.
     MAX_ATTACHMENT_CHARS: z.coerce.number().int().min(1).default(20_000),
     MAX_UPLOAD_MB: z.coerce.number().positive().default(10), // tamaño máximo de un turno con adjuntos (413)
+    // Actor-Critic-Boss: el modelo del Critic, con el mismo proveedor que LLM_MODEL (vacío = LLM_MODEL), y cuántas
+    // rondas actor + critic puede hacer el Boss. Tres: un borrador y dos reintentos dirigidos; con dos, el actor
+    // no suele arreglar todo lo marcado en su único reintento.
+    CRITIC_MODEL: optional,
+    BOSS_MAX_ITERATIONS: unsetIfEmpty(z.coerce.number().int().min(1).default(3)),
   })
   .transform((env, ctx) => {
     const credentials = {
@@ -83,6 +88,8 @@ const EnvSchema = z
       sessionMaxTurns: env.SESSION_MAX_TURNS,
       maxAttachmentChars: env.MAX_ATTACHMENT_CHARS,
       maxUploadBytes: env.MAX_UPLOAD_MB * 1024 * 1024,
+      criticModel: env.CRITIC_MODEL ?? env.LLM_MODEL,
+      bossMaxIterations: env.BOSS_MAX_ITERATIONS,
     };
   });
 

@@ -161,6 +161,7 @@ test("/docs y /openapi.json describen las rutas", async () => {
     "/api/v1/sessions",
     "/api/v1/sessions/{session_id}",
     "/api/v1/sessions/{session_id}/estimate",
+    "/api/v1/sessions/{session_id}/estimate-acb",
   ]);
 });
 

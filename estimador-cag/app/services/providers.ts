@@ -207,9 +207,12 @@ const PROVIDERS: Record<ProviderName, (settings: ProviderSettings, options: Clie
   anthropic: createAnthropicProvider,
 };
 
-/** El proveedor principal con su respaldo (si hay), cada uno con los reintentos y el timeout de Settings. */
-export function createProvider(settings: Settings): Provider {
+/**
+ * El proveedor principal con su respaldo (si hay), cada uno con los reintentos y el timeout de Settings. `model`
+ * cambia el modelo del principal (el Critic usa CRITIC_MODEL); el respaldo sigue igual.
+ */
+export function createProvider(settings: Settings, model = settings.primary.model): Provider {
   const options = { maxRetries: settings.llmRetries, timeout: settings.llmTimeoutMs };
   const create = (provider: ProviderSettings) => PROVIDERS[provider.provider](provider, options);
-  return withFallback(create(settings.primary), settings.fallback && create(settings.fallback));
+  return withFallback(create({ ...settings.primary, model }), settings.fallback && create(settings.fallback));
 }
