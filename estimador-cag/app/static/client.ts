@@ -6,7 +6,7 @@
  */
 
 import type { SessionState } from "../routers/sessions.ts";
-import type { AnchorRule } from "../sessions.ts";
+import type { AnchorRule, Tier, TierRule } from "../sessions.ts";
 import type { CacheKind, DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
 
 // 422: lista de campos; 400 (guardarraíl): {reason, message}; 404, 413, 415, 502 y 503: texto.
@@ -52,6 +52,24 @@ const ANCHOR_LABELS = {
   deadline_hard: "fecha inamovible",
   explicit_commitment: "compromiso explícito",
 } satisfies Record<AnchorRule, string>;
+
+// El tier: para quién es la estimación. "Automático" no manda el campo y lo deciden las reglas.
+const TIERS = {
+  executive: "Dirección",
+  pm: "Jefe de proyecto",
+  developer: "Equipo técnico",
+  default: "General",
+} satisfies Record<Tier, string>;
+
+// Por qué salió ese tier: el nombre de cada regla de resolveTier.
+const TIER_RULES = {
+  explicit_override: "elegido a mano",
+  nda_detected: "NDA o confidencialidad",
+  regulatory_context: "normativa",
+  technical_audience: "vocabulario técnico",
+  low_budget_pm: "equipo de 1 o 2 personas",
+  default: "ninguna regla",
+} satisfies Record<TierRule, string>;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Todo el texto del modelo entra como textContent: nada de innerHTML, no hace falta sanear.
@@ -116,7 +134,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** La memoria (project_metadata) y el historial (ventana, resumen y anclados), que son cosas distintas. */
-function renderSession({ project_metadata: metadata, turns, max_turns, summary, anchors }: SessionState): void {
+function renderSession({ project_metadata: metadata, turns, max_turns, summary, anchors, last_resolved_tier, last_tier_rule }: SessionState): void {
   const facts: [string, string | null][] = [
     ["Proyecto", metadata.project_name],
     ["Equipo", metadata.assumed_team_size === null ? null : `${metadata.assumed_team_size} personas`],
@@ -126,6 +144,7 @@ function renderSession({ project_metadata: metadata, turns, max_turns, summary, 
   $("memory").replaceChildren(...facts.map(([label, value]) => el("div", undefined, el("dt", label), el("dd", value ?? "—"))));
   $("history").textContent = `${turns} / ${max_turns} turnos`;
   $("summary").textContent = summary ?? "—";
+  $("tier").textContent = last_resolved_tier && last_tier_rule ? `${TIERS[last_resolved_tier]} · ${last_tier_rule} (${TIER_RULES[last_tier_rule]})` : "—";
   $("anchors").replaceChildren(
     ...(anchors.length ? anchors.map(({ rules }, index) => el("li", `Anclado ${index + 1}: ${rules.map((rule) => ANCHOR_LABELS[rule]).join(", ")}`)) : [el("li", "—")]),
   );
@@ -166,6 +185,7 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $<HTMLButtonElement>("submit");
   const body = new FormData(form);
+  if (!body.get("tier")) body.delete("tier"); // Automático
   const transcript = String(body.get("transcript"));
   const format = String(body.get("output_format")) as OutputFormat;
   const files = body.getAll("attachments").flatMap((file) => (file instanceof File && file.name ? [file.name] : []));
@@ -207,4 +227,5 @@ $("new-session").addEventListener("click", () => {
 fillSelect("project_type", PROJECT_TYPES);
 fillSelect("detail_level", DETAIL_LEVELS);
 fillSelect("output_format", OUTPUT_FORMATS);
+fillSelect("tier", TIERS);
 resumeSession().catch((error) => alert(String(error)));

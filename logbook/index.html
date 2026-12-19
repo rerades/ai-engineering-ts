@@ -704,6 +704,36 @@ Sincronizar socios y cuotas con SAP Business One…
       </tbody></table></div>
     <p>Dos límites quedan anotados. Las anclas nunca salen, así que una conversación con muchos compromisos crece sin techo. Y si el resumidor falla, el resumen anterior se conserva, pero el detalle de los turnos que salían se pierde. Que el modelo se niegue a estimar por encima del presupuesto cerrado tampoco es lo ideal: lo útil sería estimar igualmente y avisar, y eso necesita otra regla en el prompt.</p>
 
+    <h3>La misma estimación no se cuenta igual a dirección que a un equipo técnico</h3>
+    <p>Cada turno se escribe para una audiencia, el <em>tier</em>: <code>executive</code> (riesgos primero, sin jerga), <code>pm</code> (hitos, dependencias, confianza conservadora), <code>developer</code> (stack, integraciones y el supuesto técnico más arriesgado de cada fase) o <code>default</code>. Si el turno lo trae elegido, gana. Si no, lo decide una lista de reglas, y gana la primera que se cumple:</p>
+    <div class="table"><table>
+      <thead><tr><th>Regla</th><th>Tier</th><th>Cuándo</th></tr></thead>
+      <tbody>
+        <tr><th><code>explicit_override</code></th><td>El elegido</td><td>El select "Audiencia" no está en Automático.</td></tr>
+        <tr><th><code>nda_detected</code></th><td><code>executive</code></td><td>NDA, confidencial, bajo embargo… en la transcripción o en el alcance acordado.</td></tr>
+        <tr><th><code>regulatory_context</code></th><td><code>executive</code></td><td>GDPR o RGPD, HIPAA, PCI-DSS, ISO 27001… también entre las tecnologías.</td></tr>
+        <tr><th><code>technical_audience</code></th><td><code>developer</code></td><td>Al menos dos palabras técnicas distintas: kubernetes, kafka, microservicios…</td></tr>
+        <tr><th><code>low_budget_pm</code></th><td><code>pm</code></td><td><code>assumed_team_size</code> de 1 o 2.</td></tr>
+        <tr><th><code>default</code></th><td><code>default</code></td><td>Ninguna de las anteriores.</td></tr>
+      </tbody></table></div>
+    <p>Las reglas no gastan una llamada al modelo: son expresiones regulares sobre el turno y sobre <code>project_metadata</code> tal como estaba antes del turno. El tier llega al <code>system</code> en un bloque <code>&lt;audience&gt;</code>, y eso es otra versión del prompt, <code>v6</code>. Un test comprueba que <code>v6</code> sin ese bloque es exactamente <code>v5</code>. El tier también entra en la clave de las dos cachés del primer turno: sin eso, una petición para <code>pm</code> podía recibir la respuesta que se escribió para dirección.</p>
+    <figure>
+      <figcaption>Una lista ordenada y la primera que se cumple, en <a href="https://github.com/rerades/ai-engineering-ts/blob/d059bc6/estimador-cag/app/sessions.ts"><code>sessions.ts</code></a></figcaption>
+<pre><code>export function resolveTier(transcript, metadata, override?): TierResolution {
+  if (override) return { tier: override, rule: "explicit_override" };
+  const rule = TIER_RULES.find(({ matches }) => matches(transcript, metadata));
+  return rule ? { tier: rule.tier, rule: rule.name } : { tier: "default", rule: "default" };
+}</code></pre>
+    </figure>
+    <div class="table"><table>
+      <thead><tr><th>Prueba real</th><th>Tier y regla</th></tr></thead>
+      <tbody>
+        <tr><th>Una reunión que menciona el NDA, en Automático</th><td><code>executive</code> · <code>nda_detected</code>. El resumen empieza por los riesgos y las fases se llaman Descubrimiento, Construcción, Testing y Lanzamiento.</td></tr>
+        <tr><th>Microservicios, Kubernetes y Kafka, en Automático</th><td><code>developer</code> · <code>technical_audience</code>.</td></tr>
+        <tr><th>La misma reunión con "Dirección" elegido a mano</th><td><code>executive</code> · <code>explicit_override</code>.</td></tr>
+      </tbody></table></div>
+    <p>Como en la clase, las reglas no entienden negaciones: "no hay NDA" también da <code>executive</code>. Las anclas sí las descartan; aquí equivocarse solo cambia el tono de la respuesta. Al probarlo en el navegador apareció un fallo anterior: un turno sin adjunto acababa en 415, porque el navegador manda el campo de fichero vacío con <code>filename=""</code>. Ya está corregido, con un test que manda ese cuerpo exacto.</p>
+
     <h3>En qué se separa este repositorio de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
@@ -714,6 +744,8 @@ Sincronizar socios y cuotas con SAP Business One…
         <tr><th>Extracción de texto</th><td><code>pypdf</code> y <code>python-docx</code>.</td><td><code>unpdf</code> y <code>mammoth</code>.</td></tr>
         <tr><th>PDF sin texto</th><td>Se ignora.</td><td>422: el usuario cree que el modelo lo ha leído.</td></tr>
         <tr><th>Prompt</th><td>La versión v2 del curso, con el bloque <code>&lt;project_metadata&gt;</code>.</td><td><code>v4</code>, una copia de <code>v3</code> con el bloque. Solo la usan las sesiones. <code>/estimate</code> sigue en <code>v3</code>.</td></tr>
+        <tr><th>Reglas del tier</th><td>Patrones en inglés; el tier se guarda antes de llamar al modelo.</td><td>Los mismos patrones más sus equivalentes en español; el tier se guarda solo si el turno termina bien.</td></tr>
+        <tr><th>Fases por tier</th><td>3-4 para <code>executive</code>, como mucho 4 para <code>pm</code>, 6-8 para <code>developer</code>.</td><td>Las sigue marcando el nivel de detalle. Con las dos instrucciones, el prompt se contradecía.</td></tr>
         <tr><th>Cliente</th><td>Streamlit.</td><td>La misma página HTML, que pasa a ser una conversación, con la memoria en el lateral y el botón "Nueva conversación".</td></tr>
         <tr><th>Streaming del turno</th><td>No hay.</td><td>Tampoco. <code>/estimate/stream</code> sigue existiendo, pero los turnos responden JSON de una vez.</td></tr>
       </tbody></table></div>
@@ -725,6 +757,8 @@ Sincronizar socios y cuotas con SAP Business One…
       <p>Porque cambia en cada turno: lleva la memoria actualizada. Si se guardara, la ventana arrastraría versiones viejas de los hechos.</p></details>
     <details><summary>Turno 8 de una sesión con ventana de 6. ¿Qué ve el modelo?</summary>
       <p>El <code>system</code> con la memoria, los turnos 2 a 7 y el mensaje del turno 8. El turno 1 ya no está, pero el nombre que se dijo en él sí, porque está en la memoria. Hay un test que envía 8 turnos y lo comprueba.</p></details>
+    <details><summary>¿Por qué el tier se decide con reglas y no preguntándole al modelo?</summary>
+      <p>Porque se decide en cada turno, antes de estimar: una llamada más añadiría segundos y coste a todos. Y una regla con nombre se puede leer en el log y en el panel, que es lo que hace falta cuando alguien pregunta por qué la respuesta salió en ese tono.</p></details>
     <details><summary>¿Por qué un PDF tiene que pasar los guardrails, si no lo ha escrito el usuario en el formulario?</summary>
       <p>Porque acaba en el mismo prompt. Un adjunto es la forma más cómoda de colar instrucciones: nadie lee un anexo de diez páginas antes de enviarlo.</p></details>
   </div>
@@ -750,14 +784,15 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
     { name: "Chat", text: "Envía la reunión y pinta la respuesta", file: "static/index.html", from: 3, until: 3 },
     { name: "Formulario", text: "Cuatro campos con tipo, el mismo esquema que el servidor", file: "static/client.ts", from: 4, until: 4 },
-    { name: "Conversación", text: "Transcripción, adjuntos y los tres campos en multipart; la memoria a la vista", file: "static/client.ts", from: 5 },
+    { name: "Conversación", text: "Transcripción, adjuntos, los tres campos y la audiencia en multipart; la memoria a la vista", file: "static/client.ts", from: 5 },
     { name: "Algo que estima", text: "Aún no existe", from: 0, until: 0 },
     { name: "Router", text: "Comprueba la petición", file: "routers/estimations.ts", from: 2, until: 4 },
     { name: "Router de sesiones", text: "Busca la sesión y comprueba el formulario", file: "routers/sessions.ts", from: 5 },
     { name: "Adjuntos", text: "Texto de PDF y DOCX pegado a la transcripción", file: "attachments.ts", from: 5 },
     { name: "Guardrails de entrada", text: "Datos personales, injection y moderación: 400 antes de llamar al modelo", file: "guardrails/input.ts", from: 4 },
     { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4, until: 4 },
-    { name: "Plantilla con memoria", text: "v4: el system lleva <project_metadata> con los hechos de la sesión", file: "prompts/loader.ts", from: 5 },
+    { name: "Tier", text: "Reglas que eligen la audiencia del turno, si no viene elegida", file: "sessions.ts", commit: "d059bc6", from: 5 },
+    { name: "Plantilla con memoria", text: "v6: el system lleva <project_metadata>, el resumen y la audiencia", file: "prompts/loader.ts", commit: "d059bc6", from: 5 },
     { name: "Historial", text: "Las anclas y los últimos 6 turnos van en messages; los que salen sin ancla, al resumen del system", file: "sessions.ts", commit: "6993220", from: 5 },
     { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí. En una sesión, solo el primer turno", file: "services/llm-service.ts", from: 3 },
     { name: "Caché semántica", text: "Si ya respondió a algo casi igual en el mismo bucket, también termina aquí", file: "cache/semantic.ts", commit: "4ae3e10", from: 4 },

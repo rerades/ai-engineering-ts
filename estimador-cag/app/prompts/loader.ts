@@ -13,11 +13,14 @@ import nunjucks from "nunjucks";
 
 import { log } from "../log.ts";
 import type { EstimationRequest, EstimationResult } from "../schemas.ts";
-import { EMPTY_METADATA, type ProjectMetadata, type Turn } from "../sessions.ts";
+import { EMPTY_METADATA, type ProjectMetadata, type Tier, type Turn } from "../sessions.ts";
 
 export const DEFAULT_PROMPT_VERSION = "v3";
-/** Las sesiones necesitan <project_metadata> (desde v4) y <resumen_conversacion> (desde v5): no siguen a PROMPT_VERSION. */
-export const SESSION_PROMPT_VERSION = "v5";
+/**
+ * Las sesiones necesitan <project_metadata> (desde v4), <resumen_conversacion> (desde v5) y <audience> (desde v6):
+ * no siguen a PROMPT_VERSION.
+ */
+export const SESSION_PROMPT_VERSION = "v6";
 
 const PROMPTS_DIR = new URL(".", import.meta.url);
 
@@ -48,16 +51,17 @@ function render(dir: string, version: string, context: object): RenderedPrompt {
 }
 
 /**
- * `metadata` solo lo usan las versiones con bloque <project_metadata> (v4+) y `summary`, las que tienen
- * <resumen_conversacion> (v5+); fuera de una sesión van vacíos.
+ * `metadata` solo lo usan las versiones con bloque <project_metadata> (v4+), `summary` las que tienen
+ * <resumen_conversacion> (v5+) y `tier` las que tienen <audience> (v6+); fuera de una sesión van vacíos (default).
  */
 export function renderEstimationPrompt(
   request: EstimationRequest,
   version = DEFAULT_PROMPT_VERSION,
   metadata: ProjectMetadata = EMPTY_METADATA,
   summary: string | null = null,
+  tier: Tier = "default",
 ): RenderedPrompt {
-  return render(`estimation/${version}`, version, { ...request, metadata, summary });
+  return render(`estimation/${version}`, version, { ...request, metadata, summary, tier });
 }
 
 /** El prompt del extractor de project_metadata: los hechos que ya había y el último turno. */

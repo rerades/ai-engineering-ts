@@ -73,13 +73,17 @@ async function createSession(app: ReturnType<typeof createApp>): Promise<string>
   return (await response.json()).session_id;
 }
 
-function turn(app: ReturnType<typeof createApp>, sessionId: string, transcript: string, files: File[] = []) {
+function turn(app: ReturnType<typeof createApp>, sessionId: string, transcript: string, files: File[] = [], fields: Record<string, string> = {}) {
   const body = new FormData();
   body.set("transcript", transcript);
-  for (const [key, value] of Object.entries(FORM)) body.set(key, value);
+  for (const [key, value] of Object.entries({ ...FORM, ...fields })) body.set(key, value);
   for (const file of files) body.append("attachments", file);
   return app.request(`/api/v1/sessions/${sessionId}/estimate`, { method: "POST", body });
 }
+
+const NO_TIER = { last_resolved_tier: null, last_tier_rule: null };
+const DEFAULT_TIER = { last_resolved_tier: "default", last_tier_rule: "default" };
+const AUDIENCE = /<audience>\n([^\n]*)/;
 
 const state = async (app: ReturnType<typeof createApp>, sessionId: string) => (await app.request(`/api/v1/sessions/${sessionId}`)).json();
 
@@ -95,11 +99,11 @@ test("dos turnos enlazados: project_metadata crece tras cada uno y el segundo sy
     ),
   );
   const id = await createSession(app);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6, summary: null, anchors: [] });
+  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6, summary: null, anchors: [], ...NO_TIER });
 
   const first = await turn(app, id, "Proyecto Faro: una app en React Native con Firebase para reservar amarres");
   assert.equal(first.status, 200);
-  assert.deepEqual(await first.json(), { result: FAKE_RESULT, prompt_version: "v5", cached: null });
+  assert.deepEqual(await first.json(), { result: FAKE_RESULT, prompt_version: "v6", cached: null });
   const afterFirst = await state(app, id);
   assert.equal(afterFirst.turns, 1);
   assert.deepEqual(afterFirst.project_metadata, { ...EMPTY_METADATA, project_name: "Proyecto Faro", mentioned_technologies: ["React Native", "Firebase"] });
@@ -225,7 +229,7 @@ test("si el extractor de metadatos falla, el turno responde igual y project_meta
   const id = await createSession(app);
   const response = await turn(app, id, "Proyecto Faro: una app para reservar amarres");
   assert.equal(response.status, 200);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6, summary: null, anchors: [] });
+  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6, summary: null, anchors: [], ...DEFAULT_TIER });
 });
 
 test("una sesión que no existe es un 404, también al estimar", async () => {
@@ -234,6 +238,24 @@ test("una sesión que no existe es un 404, también al estimar", async () => {
   const response = await turn(app, "no-existe", "Una app para reservar amarres en un club náutico");
   assert.equal(response.status, 404);
   assert.equal(typeof (await response.json()).detail, "string");
+});
+
+test("un <input type=file> sin nada elegido manda una parte vacía con filename=\"\": no es un adjunto", async () => {
+  const { app, estimations } = makeApp(fakeLLM());
+  // Así lo manda el navegador; FormData de Node quita el filename vacío y no sirve para reproducirlo.
+  const BOUNDARY = "----WebKitFormBoundary7MA4YWxkTrZu0gW";
+  const part = (name: string, value: string, extra = "") => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"${extra}\r\n\r\n${value}\r\n`;
+  const fields = Object.entries({ transcript: "Una app para reservar amarres en un club náutico", ...FORM }).map(([name, value]) => part(name, value));
+  const empty = part("attachments", "", '; filename=""\r\nContent-Type: application/octet-stream');
+
+  const response = await app.request(`/api/v1/sessions/${await createSession(app)}/estimate`, {
+    method: "POST",
+    headers: { "content-type": `multipart/form-data; boundary=${BOUNDARY}` },
+    body: new TextEncoder().encode([...fields, empty, `--${BOUNDARY}--\r\n`].join("")),
+  });
+
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.ok(!lastUser(estimations()[0]!).includes("--- attachment"));
 });
 
 test("adjuntos: otra extensión es 415, uno ilegible es 422 que lo señala, y ninguno llega al modelo", async () => {
@@ -280,7 +302,7 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
 
   // Otra sesión, mismo primer turno: la misma petición que la anterior, sin llamar al modelo que estima.
   const exact = await createSession(app);
-  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v5", cached: "exact" });
+  assert.deepEqual(await (await turn(app, exact, FIRST)).json(), { result: FAKE_RESULT, prompt_version: "v6", cached: "exact" });
   const semantic = await createSession(app);
   assert.equal((await (await turn(app, semantic, FIRST_PARAPHRASE)).json()).cached, "semantic");
   assert.equal(estimations().length, 1);
@@ -292,6 +314,7 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
     max_turns: 6,
     summary: null,
     anchors: [],
+    ...DEFAULT_TIER,
   });
 
   // El segundo turno ya depende de la conversación: aunque repita el texto, va al modelo.
@@ -308,7 +331,7 @@ test("en el primer turno los adjuntos cuentan: con otro anexo no hay acierto, au
   assert.equal(estimations().length, 2);
 });
 
-test("los turnos de una sesión (v5) no comparten caché con /estimate (v3)", async () => {
+test("los turnos de una sesión (v6) no comparten caché con /estimate (v3)", async () => {
   const { app, estimations } = makeApp(fakeLLM());
   await turn(app, await createSession(app), FIRST);
   const response = await app.request("/api/v1/estimate", {
@@ -318,4 +341,38 @@ test("los turnos de una sesión (v5) no comparten caché con /estimate (v3)", as
   });
   assert.equal((await response.json()).cached, null);
   assert.equal(estimations().length, 2);
+});
+
+test("el tier: sin elegirlo lo deciden las reglas, elegido gana, y el panel ve el del último turno y su regla", async () => {
+  const { app, estimations } = makeApp(fakeLLM());
+  const id = await createSession(app);
+  assert.equal((await turn(app, id, "Antes de nada: hemos firmado un NDA con el club náutico para la app de amarres")).status, 200);
+  const tierOf = async () => {
+    const { last_resolved_tier, last_tier_rule } = await state(app, id);
+    return { last_resolved_tier, last_tier_rule };
+  };
+  assert.deepEqual(await tierOf(), { last_resolved_tier: "executive", last_tier_rule: "nda_detected" });
+
+  assert.equal((await turn(app, id, "Lo leerá el equipo técnico: queremos ver el detalle", [], { tier: "developer" })).status, 200);
+  assert.deepEqual(await tierOf(), { last_resolved_tier: "developer", last_tier_rule: "explicit_override" });
+
+  assert.deepEqual(
+    estimations().map(({ system }) => AUDIENCE.exec(system)?.[1]),
+    ["executive", "developer"].map((tier) => `La estimación de este turno es para el tier "${tier}". Adapta el enfoque; el número de fases lo sigue marcando el nivel de detalle.`),
+  );
+
+  const invalid = await turn(app, id, "Una app para reservar amarres en un club náutico", [], { tier: "ceo" });
+  assert.equal(invalid.status, 422);
+  assert.deepEqual((await invalid.json()).detail[0].loc, ["body", "tier"]);
+});
+
+test("en el primer turno el tier cuenta: con otro tier no hay acierto en ninguna caché", async () => {
+  const { app, estimations } = makeApp(fakeLLM());
+  await turn(app, await createSession(app), FIRST);
+  for (const [text, tier] of [[FIRST, "pm"], [FIRST_PARAPHRASE, "developer"]] as const) {
+    assert.equal((await (await turn(app, await createSession(app), text, [], { tier })).json()).cached, null, text);
+  }
+  assert.equal(estimations().length, 3);
+  // Con el mismo tier, la paráfrasis sí sale de la semántica.
+  assert.equal((await (await turn(app, await createSession(app), FIRST_PARAPHRASE)).json()).cached, "semantic");
 });

@@ -18,7 +18,7 @@ import {
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
 import { type CacheKind, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
-import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, type Session, type Turn } from "../sessions.ts";
+import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
 
@@ -34,10 +34,14 @@ export type EstimationStreamItem =
   | { readonly kind: "retry"; readonly attempt: number; readonly maxAttempts: number; readonly errors: string[] }
   | { readonly kind: "done"; readonly estimation: Estimation };
 
-/** Un turno de una sesión: el formulario, la transcripción y el texto de los adjuntos, que se añade a ella. */
+/**
+ * Un turno de una sesión: el formulario, la transcripción y el texto de los adjuntos, que se añade a ella. `tier`,
+ * si quien llama lo elige; sin él, lo deciden las reglas de resolveTier.
+ */
 export type SessionTurn = Omit<EstimationRequest, "description" | "reference_projects"> & {
   readonly transcript: string;
   readonly attachments: readonly { readonly filename: string; readonly text: string }[];
+  readonly tier?: Tier;
 };
 
 /** `version` elige la carpeta de app/prompts/estimation/; sin ella se usa PROMPT_VERSION. */
@@ -57,10 +61,10 @@ export type Estimator = {
    */
   streamEstimation(request: EstimationRequest, version?: string): AsyncGenerator<EstimationStreamItem>;
   /**
-   * Un turno de una sesión, con el prompt SESSION_PROMPT_VERSION: guardarraíles de entrada, estimación con el
-   * historial, el resumen y los metadatos, y después un segundo LLM que actualiza project_metadata y, si un
+   * Un turno de una sesión, con el prompt SESSION_PROMPT_VERSION: guardarraíles de entrada, el tier del turno,
+   * estimación con el historial, el resumen, los metadatos y el tier, y después un segundo LLM que actualiza project_metadata y, si un
    * turno normal salió de la ventana, un tercero que lo integra en el resumen. Añade el turno al historial y
-   * cambia los metadatos y el resumen de la sesión. Solo el primer turno usa las cachés: los demás dependen
+   * cambia los metadatos, el resumen y el tier de la sesión. Solo el primer turno usa las cachés: los demás dependen
    * de la conversación.
    */
   estimateTurn(session: Session, turn: SessionTurn): Promise<Estimation>;
@@ -290,12 +294,16 @@ export function createEstimator({
 
     // ponytail: dos turnos a la vez en la misma sesión leen el mismo historial y se pisan al guardar; el cliente
     // no deja enviar otro hasta que llega la respuesta. Serializar por sesión si hay otros clientes.
-    async estimateTurn(session, { transcript, attachments, ...form }) {
+    async estimateTurn(session, { transcript, attachments, tier: override, ...form }) {
       const description = appendAttachments(transcript, attachments);
       await checkInput(description, moderate, settings.guardrailsLogOnly); // los adjuntos también acaban en el prompt
       const { history } = session;
-      const prompt = renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary);
+      // Con los metadatos de antes del turno: los de este aún no se han extraído.
+      const tier = resolveTier(description, session.metadata, override);
+      const prompt = renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary, tier.tier);
       const context = {
+        tier: tier.tier,
+        tier_rule: tier.rule,
         session_id: session.id,
         prompt_version: prompt.version,
         prompt_hash: prompt.hash,
@@ -305,12 +313,12 @@ export function createEstimator({
         metadata_empty: isEmpty(session.metadata),
       };
       // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
-      // que la respuesta solo depende del formulario y puede salir de las cachés. Con v5 en el bucket no se
-      // mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos van al bucket, como los proyectos
-      // de referencia. Desde el segundo turno la respuesta depende de la conversación: sin caché. Una ventana
+      // que la respuesta solo depende del formulario y del tier, y puede salir de las cachés. Con v6 en el bucket
+      // no se mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos y el tier van al bucket, como
+      // los proyectos de referencia. Desde el segundo turno la respuesta depende de la conversación: sin caché. Una ventana
       // vacía basta: la ventana nunca se vacía, así que tampoco hay anclados ni resumen.
       const firstTurn = history.turns.length === 0 && isEmpty(session.metadata);
-      const cache = firstTurn ? await lookupCaches(prompt, { text: transcript, form, extra: attachments }, context) : undefined;
+      const cache = firstTurn ? await lookupCaches(prompt, { text: transcript, form, extra: { attachments, tier: tier.tier } }, context) : undefined;
 
       let result: EstimationResult;
       let cached: CacheKind | null = null;
@@ -332,6 +340,7 @@ export function createEstimator({
       ]);
       session.metadata = metadata;
       history.summary = summary;
+      session.tier = tier;
       return { result, promptVersion: prompt.version, cached };
     },
 
