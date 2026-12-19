@@ -7,7 +7,7 @@
 
 import type { SessionState } from "../routers/sessions.ts";
 import type { AnchorRule, Tier, TierRule } from "../sessions.ts";
-import type { CacheKind, DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
+import type { AcbResponse, BossDecision, BossTrace, CacheKind, CriticFeedback, DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
 
 // 422: lista de campos; 400 (guardarraíl): {reason, message}; 404, 413, 415, 502 y 503: texto.
 type ErrorBody = { detail: string | { reason: string; message: string } | { loc: (string | number)[]; msg: string }[] };
@@ -71,6 +71,19 @@ const TIER_RULES = {
   default: "ninguna regla",
 } satisfies Record<TierRule, string>;
 
+// Actor-Critic-Boss: qué dijo el Critic en cada ronda y qué decidió el Boss.
+const VERDICTS = {
+  accept: "acepta",
+  needs_iteration: "pide otra vuelta",
+  reject: "rechaza",
+} satisfies Record<CriticFeedback["verdict"], string>;
+
+const DECISIONS = {
+  accept: "aceptado",
+  iterate: "otra ronda",
+  synthesize: "último borrador con salvedades",
+} satisfies Record<BossDecision, string>;
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Todo el texto del modelo entra como textContent: nada de innerHTML, no hace falta sanear.
 function el(tag: string, text?: string | number, ...children: Node[]): HTMLElement {
@@ -111,6 +124,19 @@ function renderResult(result: EstimationResult, format: OutputFormat): Node[] {
   nodes.push(el("p", undefined, el("strong", `Total: ${hours(result.total_hours)} · ${euros(result.total_cost_eur)}`)));
   nodes.push(el("p", `Duración: ${result.duration_weeks} semanas`), el("p", `Equipo: ${result.team}`));
   return nodes;
+}
+
+/** El rastro del Boss, plegado bajo la respuesta: una línea por ronda con el veredicto, la confianza y los issues. */
+function renderTrace({ iterations, final_decision, iterations_run }: BossTrace): HTMLElement {
+  const rounds = iterations.map(({ iteration, critic_verdict, critic_confidence, decision_after, issue_summary }) =>
+    el(
+      "li",
+      `Ronda ${iteration + 1}: el Critic ${VERDICTS[critic_verdict]} (confianza ${critic_confidence} %) → ${DECISIONS[decision_after]}`,
+      ...(issue_summary.length ? [el("ul", undefined, ...issue_summary.map((issue) => el("li", issue)))] : []),
+    ),
+  );
+  const title = `Revisión del Critic: ${DECISIONS[final_decision]} tras ${iterations_run} ${iterations_run === 1 ? "ronda" : "rondas"}`;
+  return withClass(el("details", undefined, el("summary", title), el("ol", undefined, ...rounds)), "caption");
 }
 
 const form = $<HTMLFormElement>("form");
@@ -186,6 +212,8 @@ form.addEventListener("submit", async (event) => {
   const submit = $<HTMLButtonElement>("submit");
   const body = new FormData(form);
   if (!body.get("tier")) body.delete("tier"); // Automático
+  const acb = body.has("acb");
+  body.delete("acb");
   const transcript = String(body.get("transcript"));
   const format = String(body.get("output_format")) as OutputFormat;
   const files = body.getAll("attachments").flatMap((file) => (file instanceof File && file.name ? [file.name] : []));
@@ -199,8 +227,9 @@ form.addEventListener("submit", async (event) => {
   const started = performance.now();
   submit.disabled = true;
   try {
-    const response = await api<EstimationResponse>(`/sessions/${sessionId}/estimate`, { method: "POST", body });
+    const response = await api<EstimationResponse | AcbResponse>(`/sessions/${sessionId}/${acb ? "estimate-acb" : "estimate"}`, { method: "POST", body });
     answer.replaceChildren(...renderResult(response.result, format));
+    if ("acb" in response) answer.append(renderTrace(response.acb));
     if (response.cached) answer.prepend(withClass(el("p", CACHE_LABELS[response.cached][1]), "caption"));
     // Solo se vacían el texto y los adjuntos: los selects se quedan como estaban para el turno siguiente.
     for (const name of ["transcript", "attachments"]) (form.elements.namedItem(name) as HTMLInputElement).value = "";
@@ -209,6 +238,7 @@ form.addEventListener("submit", async (event) => {
       ["Versión del prompt", response.prompt_version],
       ["Caché", response.cached ? CACHE_LABELS[response.cached][0] : "no"],
       ["Tiempo total", `${((performance.now() - started) / 1000).toFixed(1)} s`],
+      ["Actor-Critic-Boss", "acb" in response ? `${response.acb.final_decision} · ${response.acb.iterations_run} ${response.acb.iterations_run === 1 ? "ronda" : "rondas"}` : "no"],
     ]);
   } catch (error) {
     const lost = (error as { status?: number }).status === 404;
