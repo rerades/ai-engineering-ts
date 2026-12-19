@@ -11,7 +11,8 @@
     "dev": "node --watch-path=app app/server.ts",
     "start": "node app/server.ts",
     "test": "node --test",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "eval": "node evals/run.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

@@ -734,6 +734,70 @@ Sincronizar socios y cuotas con SAP Business One…
       </tbody></table></div>
     <p>Como en la clase, las reglas no entienden negaciones: "no hay NDA" también da <code>executive</code>. Las anclas sí las descartan; aquí equivocarse solo cambia el tono de la respuesta. Al probarlo en el navegador apareció un fallo anterior: un turno sin adjunto acababa en 415, porque el navegador manda el campo de fichero vacío con <code>filename=""</code>. Ya está corregido, con un test que manda ese cuerpo exacto.</p>
 
+    <h3>Un segundo modelo revisa la estimación y el código decide</h3>
+    <p>Actor-Critic-Boss reparte tres papeles. El <strong>actor</strong> es el estimador de siempre. El <strong>Critic</strong> es otro LLM que lee la transcripción, la memoria, el tier y el borrador, y devuelve una revisión estructurada: un veredicto (<code>accept</code>, <code>needs_iteration</code> o <code>reject</code>) y una lista de issues con categoría, gravedad y el campo al que apuntan. El <strong>Boss</strong> no es un modelo: es un bucle de código que lee el veredicto y decide.</p>
+    <div class="table"><table>
+      <thead><tr><th>Veredicto del Critic</th><th>Quedan rondas</th><th>Decisión del Boss</th></tr></thead>
+      <tbody>
+        <tr><th><code>accept</code></th><td>Da igual</td><td>Responde el borrador tal cual.</td></tr>
+        <tr><th><code>needs_iteration</code></th><td>Sí</td><td>Vuelve al actor con los issues en un bloque <code>&lt;critic_feedback&gt;</code> (prompt <code>v7</code>).</td></tr>
+        <tr><th><code>needs_iteration</code></th><td>No</td><td><code>synthesize</code>: el último borrador, con las salvedades abiertas delante del resumen y la confianza a la mitad.</td></tr>
+        <tr><th><code>reject</code></th><td>Da igual</td><td><code>synthesize</code>, sin más rondas.</td></tr>
+      </tbody></table></div>
+    <p>Son como mucho tres rondas (<code>BOSS_MAX_ITERATIONS</code>), y al historial solo va el resultado final: los borradores intermedios no existen para la conversación. Si el Critic falla, cuenta como <code>accept</code> y el usuario recibe el borrador del actor, no un error. Va en un endpoint aparte, <code>/sessions/{id}/estimate-acb</code>, que el formulario usa con la casilla "Revisión Actor-Critic-Boss".</p>
+    <figure>
+      <figcaption>Un solo bucle en el que la última ronda siempre acaba en una decisión, en <a href="https://github.com/rerades/ai-engineering-ts/blob/957b62c/estimador-cag/app/services/boss.ts"><code>boss.ts</code></a></figcaption>
+<pre><code>// ronda = actor(feedback anterior) + critic(borrador)
+// accept → borrador · reject o última ronda → synthesize · si no → iterate</code></pre>
+    </figure>
+    <p>En vivo, con <code>gpt-4o-mini</code> en los dos papeles, una app de fidelización con presupuesto cerrado hizo tres rondas y acabó en <code>synthesize</code>: 38 s y 0,0035 $, frente a unos 9 s y 0,0008 $ de un turno normal. Una de las salvedades era razonable (16.000-20.000 € con un presupuesto de 30.000 €). La otra era falsa y se repitió en cada ronda: un <code>math_error</code> que decía que las fases suman 400 h y el total es 400 h. Aquí zod ya garantiza las sumas, así que cualquier <code>math_error</code> del Critic es un falso positivo, y llegaba al usuario como salvedad. <code>critic/v2</code> quita esa categoría del esquema y le dice al Critic que la aritmética ya la comprueba el código. Como el esquema viaja al proveedor como salida estructurada, el modelo ya no puede devolverla. Con <code>v2</code>, ACB pasó de aceptar 1 de 15 casos a aceptar 14.</p>
+
+    <h3>Los evals dicen si un cambio mejora algo</h3>
+    <p>Un eval es una tanda de casos con lo que se espera de cada uno, corrida contra el modelo real. El dataset golden son los 16 casos de la clase, tal cual y en inglés: 14 proyectos y dos fuera de alcance (uno vago y una prompt injection). No traen cifras exactas, sino rangos, porque lo que se busca son regresiones obvias. Cada caso es el primer turno de una sesión nueva, sin cachés: un eval que sale de la caché no mide el modelo. Se corre con <code>pnpm eval</code>, y con <code>--mode acb</code> por el endpoint con Critic.</p>
+    <div class="table"><table>
+      <thead><tr><th>Métrica (1 o 0)</th><th>Qué comprueba</th></tr></thead>
+      <tbody>
+        <tr><th><code>schema_adherence</code></th><td>Las sumas, el "Out of scope:" con confianza baja y el número de fases dentro del rango.</td></tr>
+        <tr><th><code>cost_bounds</code></th><td>Coste y semanas dentro del rango; en un caso fuera de alcance, 0 € y 1 semana.</td></tr>
+        <tr><th><code>content_recall</code></th><td>Los términos esperados y al menos una de las tecnologías aparecen en el resumen o en las fases.</td></tr>
+      </tbody></table></div>
+    <p>El primer resultado fue 2 de 16, y no decía que el estimador estuviera roto, sino que el dataset era de otro estimador: los términos esperados estaban en inglés y los rangos venían del prompt de Python. Así que hay una copia calibrada, <code>golden_dataset.es.json</code>, que es la que usa <code>pnpm eval</code> (<code>--original</code> corre la de la clase). Los rangos no se ajustan a lo que responde el modelo, porque entonces el eval pasaría siempre. Se recalculan con una regla fija, y un test la vuelve a aplicar sobre el fichero de Python y falla si alguien toca un rango a mano:</p>
+    <div class="table"><table>
+      <thead><tr><th>Campo</th><th>Regla</th></tr></thead>
+      <tbody>
+        <tr><th>Coste</th><td>× 0,8: el prompt de Python cobra 62,50 €/h y el de aquí 50 €/h.</td></tr>
+        <tr><th>Número de fases</th><td>El que pide este prompt para el nivel de detalle del caso: 3-5, 5-8 u 8-15.</td></tr>
+        <tr><th>Términos esperados</th><td>Traducidos antes de la primera tanda, y cada uno puede tener alternativas: <code>["RGPD", "GDPR"]</code>.</td></tr>
+        <tr><th>Semanas, tecnologías, casos</th><td>Sin tocar.</td></tr>
+      </tbody></table></div>
+    <div class="table"><table>
+      <thead><tr><th>Los 16 casos, en vivo</th><th>Pasan todo</th><th>schema</th><th>cost</th><th>recall</th><th>Mediana</th><th>Coste</th></tr></thead>
+      <tbody>
+        <tr><th>Original, <code>actor</code></th><td>2/16</td><td>15/16</td><td>2/16</td><td>11/16</td><td>7,4 s</td><td>0,011 $</td></tr>
+        <tr><th>Original, <code>acb</code> con <code>critic/v1</code></th><td>2/16</td><td>15/16</td><td>3/16</td><td>12/16</td><td>31,6 s</td><td>0,046 $</td></tr>
+        <tr><th>Calibrado, <code>actor</code></th><td>4/16</td><td>13/16</td><td>4/16</td><td>16/16</td><td>7,8 s</td><td>0,011 $</td></tr>
+        <tr><th>Calibrado, <code>acb</code> con <code>critic/v2</code></th><td>4/16</td><td>12/16</td><td>4/16</td><td>16/16</td><td>15,7 s</td><td>0,024 $</td></tr>
+      </tbody></table></div>
+    <p>Repetir la tanda original el mismo día movió cada métrica en un caso, así que ±1 es ruido. Lo que queda en rojo ya mide algo real de este estimador. El coste sale siempre por debajo, y no por la tarifa: los tres ejemplos del prompt son proyectos de 148 a 268 h y el modelo dimensiona cerca de ellos. El portal HIPAA sale en unas 300 h, con un rango calibrado de 48.000-200.000 €. Los proyectos grandes salen cortos en semanas, y la mitad de los casos <code>detailed</code> devuelve 6-7 fases cuando el prompt pide al menos 8. El Critic ya no inventa errores de cálculo, pero acepta costes que el dataset considera demasiado bajos. ACB sigue costando el doble que <code>actor</code> sin mover ninguna métrica.</p>
+
+    <h3>Un eval sirve para comprobar un arreglo</h3>
+    <p>Con el diagnóstico en la mano, <code>v8</code> cambia tres cosas del prompt de las sesiones, y el dataset no se toca:</p>
+    <div class="table"><table>
+      <thead><tr><th>Problema</th><th>Cambio en <code>v8</code></th></tr></thead>
+      <tbody>
+        <tr><th>El modelo dimensiona cerca de unos ejemplos pequeños</th><td>Cuatro ejemplos de 190 a 1.912 h (9.500-95.600 €), con personas y semanas por fase.</td></tr>
+        <tr><th>Las semanas no salen de ningún cálculo</th><td>Una regla: cada persona hace 32 h productivas a la semana, cada fase dura sus horas entre (personas × 32), y la duración es la suma.</td></tr>
+        <tr><th>Faltan fases en <code>detailed</code></th><td>Se impone en código, no solo en el prompt: el esquema de la sesión exige 3-5, 5-8 u 8-15 fases según el nivel de detalle. Si no las cumple, el error vuelve al modelo con el reintento de validación que ya existía.</td></tr>
+      </tbody></table></div>
+    <p>Los ejemplos nuevos no pueden ser casos del eval, porque entonces mediría memoria. Un test lo comprueba: si un ejemplo comparte dos nombres propios o siglas con un caso golden, falla. Esa comprobación encontró que <code>v7</code> ya tenía una fuga: su primer ejemplo, unos CSV de ventas por SFTP hacia un almacén de datos, es el caso 4.</p>
+    <div class="table"><table>
+      <thead><tr><th>Dataset calibrado, en vivo</th><th>Pasan todo</th><th>schema</th><th>cost</th><th>recall</th><th>Coste</th><th>Llamadas (fallan validación)</th></tr></thead>
+      <tbody>
+        <tr><th><code>actor</code>, <code>v7</code> → <code>v8</code></th><td>4 → 9</td><td>13 → 15</td><td>4 → 9</td><td>16 → 15</td><td>0,011 → 0,020 $</td><td>20 (5) → 31 (17)</td></tr>
+        <tr><th><code>acb</code>, <code>v7</code> → <code>v8</code></th><td>4 → 8</td><td>12 → 16</td><td>4 → 9</td><td>16 → 14</td><td>0,024 → 0,037 $</td><td>25 (7) → 40 (18)</td></tr>
+      </tbody></table></div>
+    <p>Mejora, pero no gratis. El prompt es unos 970 tokens más largo, y la regla de fases dispara reintentos que se pagan: cada estimación cuesta el doble. En un caso, el modelo repitió cuatro veces los mismos totales mal sumados después del error de fases, agotó los seis intentos y el usuario habría recibido un 502 donde <code>v7</code> daba una respuesta usable. Los seis proyectos grandes que aún fallan salen cortos en horas, no en la regla de semanas: con sus horas, la duración es coherente. Seguir ajustando el prompt hasta que pasen sería ajustarlo al eval.</p>
+
     <h3>En qué se separa este repositorio de la clase</h3>
     <div class="table"><table>
       <thead><tr><th>Pieza</th><th>En clase</th><th>Aquí</th></tr></thead>
@@ -746,6 +810,9 @@ Sincronizar socios y cuotas con SAP Business One…
         <tr><th>Prompt</th><td>La versión v2 del curso, con el bloque <code>&lt;project_metadata&gt;</code>.</td><td><code>v4</code>, una copia de <code>v3</code> con el bloque. Solo la usan las sesiones. <code>/estimate</code> sigue en <code>v3</code>.</td></tr>
         <tr><th>Reglas del tier</th><td>Patrones en inglés; el tier se guarda antes de llamar al modelo.</td><td>Los mismos patrones más sus equivalentes en español; el tier se guarda solo si el turno termina bien.</td></tr>
         <tr><th>Fases por tier</th><td>3-4 para <code>executive</code>, como mucho 4 para <code>pm</code>, 6-8 para <code>developer</code>.</td><td>Las sigue marcando el nivel de detalle. Con las dos instrucciones, el prompt se contradecía.</td></tr>
+        <tr><th>Modelo del Critic</th><td><code>gpt-4o-mini</code> fijo.</td><td>El de <code>LLM_MODEL</code> si no se elige otro: con OpenRouter o Anthropic ese nombre no existe.</td></tr>
+        <tr><th>Borrador fuera de alcance en <code>synthesize</code></th><td>Le sube la confianza a 30 y le quita el "Out of scope:".</td><td>Sale tal cual.</td></tr>
+        <tr><th>Prompt del Critic</th><td>En inglés.</td><td>En español, con los campos de este esquema, y recibe también el nivel de detalle, que su regla de supuestos necesita.</td></tr>
         <tr><th>Cliente</th><td>Streamlit.</td><td>La misma página HTML, que pasa a ser una conversación, con la memoria en el lateral y el botón "Nueva conversación".</td></tr>
         <tr><th>Streaming del turno</th><td>No hay.</td><td>Tampoco. <code>/estimate/stream</code> sigue existiendo, pero los turnos responden JSON de una vez.</td></tr>
       </tbody></table></div>
@@ -759,6 +826,10 @@ Sincronizar socios y cuotas con SAP Business One…
       <p>El <code>system</code> con la memoria, los turnos 2 a 7 y el mensaje del turno 8. El turno 1 ya no está, pero el nombre que se dijo en él sí, porque está en la memoria. Hay un test que envía 8 turnos y lo comprueba.</p></details>
     <details><summary>¿Por qué el tier se decide con reglas y no preguntándole al modelo?</summary>
       <p>Porque se decide en cada turno, antes de estimar: una llamada más añadiría segundos y coste a todos. Y una regla con nombre se puede leer en el log y en el panel, que es lo que hace falta cuando alguien pregunta por qué la respuesta salió en ese tono.</p></details>
+    <details><summary>Si el Critic es otro LLM, ¿por qué la decisión la toma código y no un tercer modelo?</summary>
+      <p>Porque la regla es fija: aceptar, reintentar o cerrar con salvedades según el veredicto y las rondas que quedan. En código se lee, se prueba y nunca gasta una llamada. Un modelo que decidiera podría seguir iterando sin parar.</p></details>
+    <details><summary>Los evals daban 2 de 16. ¿El estimador estaba mal?</summary>
+      <p>No necesariamente: los rangos y las palabras esperadas vienen de otro prompt y de otro idioma. Un dataset golden hay que calibrarlo con el sistema que mide. Calibrado con una regla fija, el eval pasa a medir este sistema: los costes salen bajos porque los ejemplos del prompt son proyectos pequeños. Y comparar modos ya valía con el original: ACB sacaba lo mismo que actor, a cuatro veces el coste.</p></details>
     <details><summary>¿Por qué un PDF tiene que pasar los guardrails, si no lo ha escrito el usuario en el formulario?</summary>
       <p>Porque acaba en el mismo prompt. Un adjunto es la forma más cómoda de colar instrucciones: nadie lee un anexo de diez páginas antes de enviarlo.</p></details>
   </div>
@@ -792,7 +863,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Guardrails de entrada", text: "Datos personales, injection y moderación: 400 antes de llamar al modelo", file: "guardrails/input.ts", from: 4 },
     { name: "Plantilla de prompt", text: "system.j2 y user.j2 de la versión pedida, con hash", file: "prompts/loader.ts", from: 4, until: 4 },
     { name: "Tier", text: "Reglas que eligen la audiencia del turno, si no viene elegida", file: "sessions.ts", commit: "d059bc6", from: 5 },
-    { name: "Plantilla con memoria", text: "v6: el system lleva <project_metadata>, el resumen y la audiencia", file: "prompts/loader.ts", commit: "d059bc6", from: 5 },
+    { name: "Plantilla con memoria", text: "v8: el system lleva <project_metadata>, el resumen, la audiencia y ejemplos de 190 a 1.912 h", file: "prompts/loader.ts", commit: "c86a219", from: 5 },
     { name: "Historial", text: "Las anclas y los últimos 6 turnos van en messages; los que salen sin ancla, al resumen del system", file: "sessions.ts", commit: "6993220", from: 5 },
     { name: "Caché de respuestas", text: "Si ya respondió a lo mismo, termina aquí. En una sesión, solo el primer turno", file: "services/llm-service.ts", from: 3 },
     { name: "Caché semántica", text: "Si ya respondió a algo casi igual en el mismo bucket, también termina aquí", file: "cache/semantic.ts", commit: "4ae3e10", from: 4 },
@@ -804,6 +875,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Filtro de salida", text: "Fuera de alcance: sin fases ni importes", file: "guardrails/output.ts", from: 4 },
     { name: "Extractor de memoria", text: "Una segunda llamada saca los hechos del turno y los suma a project_metadata", file: "services/llm-service.ts", from: 5 },
     { name: "Resumidor", text: "Integra en el resumen los turnos que salen de la ventana sin ser anclas", file: "services/llm-service.ts", commit: "6993220", from: 5 },
+    { name: "Critic", text: "Con la casilla ACB, otro LLM revisa el borrador y el Boss decide si se acepta, se repite o se cierra con salvedades", file: "services/boss.ts", commit: "957b62c", from: 5 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];

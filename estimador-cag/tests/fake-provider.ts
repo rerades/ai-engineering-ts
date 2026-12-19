@@ -3,13 +3,16 @@ import type { z } from "zod";
 import type { EstimationRequest, EstimationResult } from "../app/schemas.ts";
 import type { ChatPrompt, Completion, Provider, StreamItem } from "../app/services/providers.ts";
 
-/** Una estimación que cumple el esquema y las dos reglas de negocio. */
+/** Una estimación que cumple el esquema y sus reglas, con 5 fases: vale para los niveles summary (3-5) y medium (5-8). */
 export const FAKE_RESULT: EstimationResult = {
   summary: "Web corporativa con formulario de contacto y blog administrable.",
   confidence_pct: 80,
   phases: [
     { name: "Diseño", hours: 20, cost_eur: 1000, summary: "Wireframes y diseño visual de las páginas." },
-    { name: "Desarrollo", hours: 60, cost_eur: 3000, summary: "Maquetación, formulario de contacto y blog." },
+    { name: "Desarrollo", hours: 30, cost_eur: 1500, summary: "Maquetación de las páginas corporativas." },
+    { name: "Formulario", hours: 10, cost_eur: 500, summary: "Formulario de contacto con aviso por email." },
+    { name: "Blog", hours: 12, cost_eur: 600, summary: "Blog administrable con categorías." },
+    { name: "Publicación", hours: 8, cost_eur: 400, summary: "Pruebas y publicación en el hosting." },
   ],
   total_hours: 80,
   total_cost_eur: 4000,

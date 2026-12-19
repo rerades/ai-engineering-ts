@@ -8,6 +8,8 @@ test("exige la clave del proveedor elegido", () => {
   assert.throws(() => parseSettings({ OPENAI_API_KEY: "" }), /Falta OPENAI_API_KEY/);
 });
 
+const pick = ({ criticModel, bossMaxIterations }: ReturnType<typeof parseSettings>) => ({ criticModel, bossMaxIterations });
+
 test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por defecto del SDK", () => {
   const settings = parseSettings({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant", ANTHROPIC_BASE_URL: "", PORT: "8001" });
   assert.deepEqual(settings, {
@@ -28,7 +30,16 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     sessionMaxTurns: 6,
     maxAttachmentChars: 20_000,
     maxUploadBytes: 10 * 1024 * 1024,
+    criticModel: "gpt-4o-mini",
+    bossMaxIterations: 3,
   });
+});
+
+test("CRITIC_MODEL vacío es LLM_MODEL; BOSS_MAX_ITERATIONS vacío es 3 y tiene que ser al menos 1", () => {
+  const env = { OPENAI_API_KEY: "sk", LLM_MODEL: "openai/gpt-4o-mini" };
+  assert.deepEqual(pick(parseSettings({ ...env, CRITIC_MODEL: "", BOSS_MAX_ITERATIONS: "" })), { criticModel: "openai/gpt-4o-mini", bossMaxIterations: 3 });
+  assert.deepEqual(pick(parseSettings({ ...env, CRITIC_MODEL: "openai/gpt-4.1-mini", BOSS_MAX_ITERATIONS: "2" })), { criticModel: "openai/gpt-4.1-mini", bossMaxIterations: 2 });
+  assert.throws(() => parseSettings({ ...env, BOSS_MAX_ITERATIONS: "0" }));
 });
 
 test("OPENAI_MODERATION_API_KEY es opcional: vacía es no moderar", () => {

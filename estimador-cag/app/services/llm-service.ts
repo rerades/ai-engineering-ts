@@ -14,17 +14,21 @@ import {
   type RenderedPrompt,
   renderEstimationPrompt,
   renderConversationSummaryPrompt,
+  renderCriticPrompt,
   renderMetadataExtractionPrompt,
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
-import { type CacheKind, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD } from "../schemas.ts";
+import { type BossTrace, type CacheKind, CriticFeedback, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD, SessionEstimationResult } from "../schemas.ts";
 import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
+import { type Actor, runBoss } from "./boss.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
 
 // El extractor de project_metadata y el resumidor son extras: si no validan pronto, se queda lo que había.
 const METADATA_MAX_ATTEMPTS = 2;
 const SUMMARY_MAX_ATTEMPTS = 2;
+// Como max_retries=3 del Critic en la versión Python. Si no valida, el turno sigue con el borrador del actor.
+const CRITIC_MAX_ATTEMPTS = 3;
 
 /** El resultado validado, la versión del prompt que lo generó y de qué caché salió (null = del LLM). */
 export type Estimation = { readonly result: EstimationResult; readonly promptVersion: string; readonly cached: CacheKind | null };
@@ -68,6 +72,13 @@ export type Estimator = {
    * de la conversación.
    */
   estimateTurn(session: Session, turn: SessionTurn): Promise<Estimation>;
+  /**
+   * El mismo turno con Actor-Critic-Boss y sin cachés: el actor estima, un Critic lo audita y el Boss acepta, le
+   * devuelve al actor lo que marcó (hasta BOSS_MAX_ITERATIONS rondas) o se queda con el último borrador y sus
+   * salvedades. Al historial solo va el resultado final, con el prompt sin feedback: los borradores no existen para
+   * la conversación. `acb` cuenta qué pasó en cada ronda.
+   */
+  estimateTurnWithAcb(session: Session, turn: SessionTurn): Promise<Estimation & { readonly acb: BossTrace }>;
 };
 
 /**
@@ -106,12 +117,15 @@ function hideOutOfScopeBudget(partial: unknown): unknown {
 export function createEstimator({
   settings,
   provider,
+  criticProvider = provider,
   moderate,
   store = new MemoryStore(),
   semanticCache,
 }: {
   settings: Settings;
   provider: Provider;
+  /** El del Critic (CRITIC_MODEL). Sin él, el mismo que estima. */
+  criticProvider?: Provider;
   /** Sin ella no se modera (no hay OPENAI_MODERATION_API_KEY). */
   moderate?: Moderate;
   /** Donde vive la caché exacta. Sin REDIS_URL, la memoria del proceso. */
@@ -132,9 +146,10 @@ export function createEstimator({
     schema: z.ZodType<T>,
     maxAttempts: number,
     context: Record<string, unknown>,
+    using = provider,
   ): AsyncGenerator<StructuredEvent<T>> {
     const started = performance.now();
-    const logAttempt = (attempt: number, valid: boolean, completion: Completion) =>
+    const logAttempt = (attempt: number, valid: boolean, completion: Completion, errors?: string[]) =>
       log("info", "llm_call", {
         ...context,
         attempt,
@@ -146,16 +161,17 @@ export function createEstimator({
         cost_usd: completion.costUsd,
         latency_ms: elapsedMs(started),
         cache_hit: false,
+        ...(errors && { errors }), // por qué no validó: cada reintento se paga
       });
     try {
-      for await (const event of streamStructured(provider, chat, schema, maxAttempts)) {
-        if (event.kind === "retry") logAttempt(event.attempt, false, event.completion);
+      for await (const event of streamStructured(using, chat, schema, maxAttempts)) {
+        if (event.kind === "retry") logAttempt(event.attempt, false, event.completion, event.errors);
         else if (event.kind === "result") logAttempt(event.attempts, true, event.completion);
         yield event;
       }
     } catch (error) {
       if (error instanceof StructuredOutputError) logAttempt(maxAttempts, false, error.completion);
-      log("error", "llm_call_failed", { ...context, provider: provider.label, latency_ms: elapsedMs(started), error: errorMessage(error) });
+      log("error", "llm_call_failed", { ...context, provider: using.label, latency_ms: elapsedMs(started), error: errorMessage(error) });
       throw error;
     }
   }
@@ -279,6 +295,71 @@ export function createEstimator({
     }
   }
 
+  /**
+   * Lo que va antes de estimar un turno: los guardarraíles de entrada (también sobre los adjuntos, que acaban en el
+   * prompt), el tier y el prompt. `render` lo rehace con el feedback del Critic, para Actor-Critic-Boss.
+   */
+  async function startTurn(session: Session, { transcript, attachments, tier: override, ...form }: SessionTurn) {
+    const description = appendAttachments(transcript, attachments);
+    await checkInput(description, moderate, settings.guardrailsLogOnly);
+    const { history } = session;
+    // Con los metadatos de antes del turno: los de este aún no se han extraído.
+    const tier = resolveTier(description, session.metadata, override);
+    const render = (feedback: CriticFeedback | null = null) =>
+      renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary, tier.tier, feedback);
+    const prompt = render();
+    const context = {
+      tier: tier.tier,
+      tier_rule: tier.rule,
+      session_id: session.id,
+      prompt_version: prompt.version,
+      prompt_hash: prompt.hash,
+      history_turns: history.turns.length,
+      history_anchors: history.anchors.length,
+      summary_chars: history.summary?.length ?? 0,
+      metadata_empty: isEmpty(session.metadata),
+    };
+    // El prompt de las sesiones fija cuántas fases van por nivel de detalle: si no las cumple, se reintenta.
+    return { transcript, description, form, tier, prompt, render, context, schema: SessionEstimationResult[form.detail_level] };
+  }
+
+  /**
+   * Guarda el turno con su resultado y actualiza los metadatos, el resumen y el tier de la sesión. Las anclas se
+   * buscan en lo que escribió el cliente, no en el prompt: el texto de la plantilla podría cumplir alguna regla y los
+   * adjuntos anclarían documentos enteros.
+   */
+  async function finishTurn(session: Session, { transcript, description, prompt, tier }: Awaited<ReturnType<typeof startTurn>>, result: EstimationResult) {
+    const { history } = session;
+    const evicted = history.append({ user: prompt.user, result, transcript: description, anchor: detectAnchors(transcript) });
+    // Las dos llamadas extra no dependen la una de la otra y ninguna lanza: van a la vez.
+    const [metadata, summary] = await Promise.all([
+      updateMetadata(session, description, result),
+      evicted.length > 0 ? summarize(session, evicted) : history.summary,
+    ]);
+    session.metadata = metadata;
+    history.summary = summary;
+    session.tier = tier;
+  }
+
+  /**
+   * El Critic: audita un borrador sin tocar la sesión ni decidir nada. Si falla o no valida, cuenta como accept con
+   * confianza 0: el turno sigue con el borrador del actor en vez de responder un error.
+   */
+  async function critique(context: Record<string, unknown>, input: Parameters<typeof renderCriticPrompt>[0]): Promise<CriticFeedback> {
+    const prompt = renderCriticPrompt(input);
+    const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
+    const criticContext = { ...context, prompt_version: prompt.version, prompt_hash: prompt.hash, acb_role: "critic" };
+    try {
+      const feedback = await finalValue(structuredCall(chat, CriticFeedback, CRITIC_MAX_ATTEMPTS, criticContext, criticProvider));
+      const { verdict, issues, confidence_in_review: confidence } = feedback;
+      log("info", "critic_completed", { session_id: context.session_id, verdict, issue_count: issues.length, confidence });
+      return feedback;
+    } catch (error) {
+      log("warning", "critic_failed_fallback_accept", { session_id: context.session_id, error: errorMessage(error) });
+      return { verdict: "accept", issues: [], confidence_in_review: 0 };
+    }
+  }
+
   return {
     renderPrompt,
 
@@ -294,31 +375,19 @@ export function createEstimator({
 
     // ponytail: dos turnos a la vez en la misma sesión leen el mismo historial y se pisan al guardar; el cliente
     // no deja enviar otro hasta que llega la respuesta. Serializar por sesión si hay otros clientes.
-    async estimateTurn(session, { transcript, attachments, tier: override, ...form }) {
-      const description = appendAttachments(transcript, attachments);
-      await checkInput(description, moderate, settings.guardrailsLogOnly); // los adjuntos también acaban en el prompt
+    async estimateTurn(session, turn) {
+      const started = await startTurn(session, turn);
+      const { prompt, context, tier } = started;
       const { history } = session;
-      // Con los metadatos de antes del turno: los de este aún no se han extraído.
-      const tier = resolveTier(description, session.metadata, override);
-      const prompt = renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary, tier.tier);
-      const context = {
-        tier: tier.tier,
-        tier_rule: tier.rule,
-        session_id: session.id,
-        prompt_version: prompt.version,
-        prompt_hash: prompt.hash,
-        history_turns: history.turns.length,
-        history_anchors: history.anchors.length,
-        summary_chars: history.summary?.length ?? 0,
-        metadata_empty: isEmpty(session.metadata),
-      };
       // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
-      // que la respuesta solo depende del formulario y del tier, y puede salir de las cachés. Con v6 en el bucket
-      // no se mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos y el tier van al bucket, como
-      // los proyectos de referencia. Desde el segundo turno la respuesta depende de la conversación: sin caché. Una ventana
-      // vacía basta: la ventana nunca se vacía, así que tampoco hay anclados ni resumen.
+      // que la respuesta solo depende del formulario y del tier, y puede salir de las cachés. Con la versión de las
+      // sesiones en el bucket no se mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos y el tier van
+      // al bucket, como los proyectos de referencia. Desde el segundo turno la respuesta depende de la conversación: sin
+      // caché. Una ventana vacía basta: la ventana nunca se vacía, así que tampoco hay anclados ni resumen.
       const firstTurn = history.turns.length === 0 && isEmpty(session.metadata);
-      const cache = firstTurn ? await lookupCaches(prompt, { text: transcript, form, extra: { attachments, tier: tier.tier } }, context) : undefined;
+      const cache = firstTurn
+        ? await lookupCaches(prompt, { text: turn.transcript, form: started.form, extra: { attachments: turn.attachments, tier: tier.tier } }, context)
+        : undefined;
 
       let result: EstimationResult;
       let cached: CacheKind | null = null;
@@ -326,22 +395,37 @@ export function createEstimator({
         ({ result, kind: cached } = cache.hit);
       } else {
         const chat = history.toChatPrompt(prompt.system, prompt.user);
-        result = enforceScope(await finalValue(structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)));
+        result = enforceScope(await finalValue(structuredCall(chat, started.schema, settings.structuredMaxAttempts, context)));
         await cache?.save(result);
       }
       // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
-      // Las anclas se buscan en lo que escribió el cliente, no en el prompt: el texto de la plantilla podría cumplir
-      // alguna regla y los adjuntos anclarían documentos enteros.
-      const evicted = history.append({ user: prompt.user, result, transcript: description, anchor: detectAnchors(transcript) });
-      // Las dos llamadas extra no dependen la una de la otra y ninguna lanza: van a la vez.
-      const [metadata, summary] = await Promise.all([
-        updateMetadata(session, description, result),
-        evicted.length > 0 ? summarize(session, evicted) : history.summary,
-      ]);
-      session.metadata = metadata;
-      history.summary = summary;
-      session.tier = tier;
+      await finishTurn(session, started, result);
       return { result, promptVersion: prompt.version, cached };
+    },
+
+    async estimateTurnWithAcb(session, turn) {
+      const started = await startTurn(session, turn);
+      const { context, description, form, tier } = started;
+      log("info", "acb_turn", { ...context, transcript_chars: description.length, max_iterations: settings.bossMaxIterations });
+      const actor: Actor = async (feedback) => {
+        const prompt = feedback ? started.render(feedback) : started.prompt;
+        const chat = session.history.toChatPrompt(prompt.system, prompt.user);
+        const actorContext = { ...context, prompt_hash: prompt.hash, acb_role: "actor" };
+        const draft = enforceScope(await finalValue(structuredCall(chat, started.schema, settings.structuredMaxAttempts, actorContext)));
+        log("info", "acb_actor_draft", {
+          session_id: session.id,
+          with_critic_feedback: feedback !== null,
+          issues_in_feedback: feedback?.issues.length ?? 0,
+          confidence_pct: draft.confidence_pct,
+          total_cost_eur: draft.total_cost_eur,
+        });
+        return draft;
+      };
+      const critic = (draft: EstimationResult) =>
+        critique(context, { transcript: description, metadata: session.metadata, tier: tier.tier, detail_level: form.detail_level, result: draft });
+      const { result, trace } = await runBoss(actor, critic, settings.bossMaxIterations);
+      await finishTurn(session, started, result);
+      return { result, promptVersion: started.prompt.version, cached: null, acb: trace };
     },
 
     async generateEstimation(request, version) {

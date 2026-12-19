@@ -1,0 +1,73 @@
+### Ejemplo 1 (internal_tool, pequeño)
+**Proyecto:** Una empresa de alquiler de furgonetas con tres delegaciones quiere una herramienta interna para saber qué vehículo está en cada delegación, programar sus revisiones e ITV y recoger los partes de daños que hacen los empleados desde el móvil en la entrega y la devolución. Hoy lo lleva en hojas de cálculo.
+
+## Estimación: Control de flota y partes de daños
+
+### Desglose de tareas:
+1. Análisis y diseño de pantallas: 24 horas (1.200 €), 1 persona, 1 semana
+2. Backend de vehículos, delegaciones y revisiones: 64 horas (3.200 €), 1 persona, 2 semanas
+3. Frontend web adaptado al móvil para los partes de daños: 56 horas (2.800 €), 1 persona, 2 semanas, a la vez que la 2
+4. Importación de las hojas de cálculo actuales: 16 horas (800 €), 1 persona, 1 semana
+5. Testing y despliegue: 30 horas (1.500 €), 2 personas, 1 semana
+
+**Total estimado: 190 horas (9.500 €)**
+**Equipo recomendado: 2 desarrolladores full-stack**
+**Duración estimada: 5 semanas (1 + 2 + 1 + 1; la 2 y la 3 van a la vez y cuentan una vez)**
+
+### Ejemplo 2 (data_pipeline, mediano)
+**Proyecto:** Un ayuntamiento tiene 120 sensores de calidad del aire y ruido que publican una lectura por minuto por MQTT. Quiere guardar el histórico, descartar las lecturas erróneas, calcular cada hora los índices oficiales y publicarlos en un portal de datos abiertos con una API pública, con avisos cuando se supera un umbral.
+
+## Estimación: Plataforma de datos ambientales
+
+### Desglose de tareas:
+1. Análisis de los sensores y modelo de datos: 48 horas (2.400 €), 2 personas, 1 semana
+2. Ingesta MQTT e histórico en TimescaleDB: 96 horas (4.800 €), 1 persona, 3 semanas
+3. Limpieza y validación de lecturas: 64 horas (3.200 €), 1 persona, 2 semanas, a la vez que la 2
+4. Cálculo horario de los índices oficiales: 80 horas (4.000 €), 1 persona, 3 semanas
+5. API pública y portal de datos abiertos: 120 horas (6.000 €), 1 persona, 4 semanas, a la vez que la 4
+6. Avisos por superación de umbrales: 32 horas (1.600 €), 1 persona, 1 semana
+7. Pruebas con datos reales, monitorización y despliegue: 96 horas (4.800 €), 3 personas, 1 semana
+
+**Total estimado: 536 horas (26.800 €)**
+**Equipo recomendado: 2 ingenieros de datos + 1 desarrollador full-stack**
+**Duración estimada: 10 semanas (1 + 3 + 4 + 1 + 1)**
+
+### Ejemplo 3 (mobile_app, grande)
+**Proyecto:** Una empresa de mantenimiento de ascensores con 300 técnicos quiere una app móvil para las órdenes de trabajo: la ruta del día, un checklist por tipo de ascensor, fotos y firma del cliente. Tiene que funcionar sin cobertura en los sótanos y sincronizar con su ERP.
+
+## Estimación: App de órdenes de trabajo para técnicos
+
+### Desglose de tareas:
+1. Descubrimiento y diseño UX/UI: 120 horas (6.000 €), 2 personas, 2 semanas
+2. App Flutter: ruta del día, órdenes de trabajo y checklists: 384 horas (19.200 €), 2 personas, 6 semanas
+3. Backend de órdenes y planificación: 192 horas (9.600 €), 1 persona, 6 semanas, a la vez que la 2
+4. Modo sin conexión, fotos y firma del cliente: 192 horas (9.600 €), 2 personas, 3 semanas
+5. Integración con el ERP: 96 horas (4.800 €), 1 persona, 3 semanas, a la vez que la 4
+6. Panel web del coordinador: 64 horas (3.200 €), 1 persona, 2 semanas
+7. Pruebas en campo con 20 técnicos: 96 horas (4.800 €), 3 personas, 1 semana
+8. Publicación en las stores: 32 horas (1.600 €), 1 persona, 1 semana
+
+**Total estimado: 1.176 horas (58.800 €)**
+**Equipo recomendado: 2 desarrolladores móviles + 1 desarrollador backend + 1 diseñador UX (parcial) + 1 QA (parcial)**
+**Duración estimada: 15 semanas (2 + 6 + 3 + 2 + 1 + 1)**
+
+### Ejemplo 4 (web_saas, muy grande)
+**Proyecto:** Una ingeniería quiere lanzar una plataforma web por suscripción para que las constructoras medianas gestionen sus obras: planificación con diagrama de Gantt, partes diarios de obra, control de costes contra el presupuesto, planos con control de versiones y un acceso para las subcontratas. Multiempresa desde el principio.
+
+## Estimación: Plataforma de gestión de obras
+
+### Desglose de tareas:
+1. Descubrimiento con tres constructoras piloto: 80 horas (4.000 €), 2 personas, 2 semanas
+2. Diseño UX/UI: 160 horas (8.000 €), 2 personas, 3 semanas
+3. Arquitectura multiempresa, permisos y base técnica: 160 horas (8.000 €), 2 personas, 3 semanas, a la vez que la 2
+4. Planificación de obra con diagrama de Gantt: 320 horas (16.000 €), 2 personas, 5 semanas
+5. Partes diarios y control de costes contra presupuesto: 288 horas (14.400 €), 2 personas, 5 semanas, a la vez que la 4
+6. Planos con control de versiones: 224 horas (11.200 €), 2 personas, 4 semanas
+7. Acceso para subcontratas: 192 horas (9.600 €), 2 personas, 3 semanas, a la vez que la 6
+8. Suscripciones y facturación: 128 horas (6.400 €), 2 personas, 2 semanas
+9. Testing funcional y automatizado: 240 horas (12.000 €), 3 personas, 3 semanas
+10. Despliegue, carga de datos de las constructoras piloto y formación: 120 horas (6.000 €), 2 personas, 2 semanas
+
+**Total estimado: 1.912 horas (95.600 €)**
+**Equipo recomendado: 1 tech lead + 3 desarrolladores full-stack + 1 diseñador UX (parcial) + 1 QA**
+**Duración estimada: 21 semanas (2 + 3 + 5 + 4 + 2 + 3 + 2)**

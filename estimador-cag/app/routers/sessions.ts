@@ -4,14 +4,15 @@
  */
 
 import { createRoute, z } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
 import { AttachmentExtractionError, extractText, UnsupportedAttachmentError } from "../attachments.ts";
 import type { Settings } from "../config.ts";
 import { InputGuardrailViolation } from "../guardrails/input.ts";
 import { log } from "../log.ts";
-import { DetailLevel, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
-import type { Estimator } from "../services/llm-service.ts";
+import { AcbResponse, DetailLevel, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
+import type { Estimator, SessionTurn } from "../services/llm-service.ts";
 import { AnchorRule, ProjectMetadata, type SessionStore, Tier, TierRule } from "../sessions.ts";
 import { ErrorDetail, fastApiRouter, guardrailResponse, json, llmError, llmErrors, toResponse, ValidationError } from "./estimations.ts";
 
@@ -85,38 +86,83 @@ export function sessionsRouter({
   store: SessionStore;
   settings: Pick<Settings, "maxAttachmentChars" | "maxUploadBytes">;
 }) {
-  const estimateRoute = createRoute({
-    method: "post",
-    path: "/sessions/{session_id}/estimate",
-    tags: ["sessions"],
-    description:
-      "Un turno de la conversación. El texto de los adjuntos se añade a la transcripción tras una línea " +
+  // Los dos endpoints de un turno reciben el mismo formulario y solo cambian en cómo estiman y en lo que responden.
+  const turnRoute = <P extends string, T extends z.ZodType>(path: P, response: T, summary: string, description: string) =>
+    createRoute({
+      method: "post",
+      path,
+      tags: ["sessions"],
+      description,
+      // ponytail: respuesta JSON de una vez; pasar a SSE como /estimate/stream cuando el cliente quiera ver los parciales.
+      middleware: [
+        bodyLimit({
+          maxSize: settings.maxUploadBytes,
+          onError: (c) => c.json({ detail: `La petición pasa de ${Math.round(settings.maxUploadBytes / 1024 / 1024)} MB (MAX_UPLOAD_MB)` }, 413),
+        }),
+      ] as const,
+      request: {
+        params: SessionParams,
+        body: { content: { "multipart/form-data": { schema: SessionTurnForm } }, required: true },
+      },
+      responses: {
+        200: json(response, summary),
+        400: llmErrors[400],
+        404: notFound,
+        413: json(ErrorDetail, "La petición pasa de MAX_UPLOAD_MB"),
+        415: json(ErrorDetail, "Un adjunto no es .pdf ni .docx"),
+        422: json(ValidationError, "La petición no cumple el esquema, o un adjunto no se puede leer"),
+        502: llmErrors[502],
+        503: llmErrors[503],
+      },
+    });
+
+  const estimateRoute = turnRoute(
+    "/sessions/{session_id}/estimate",
+    EstimationResponse,
+    "Estimación del turno",
+    "Un turno de la conversación. El texto de los adjuntos se añade a la transcripción tras una línea " +
       "`--- attachment: <nombre> ---`. El modelo recibe project_metadata, el resumen y el tier en el system, los turnos " +
       "anclados y los últimos SESSION_MAX_TURNS turnos; después, otro LLM actualiza project_metadata y, si un turno " +
       "normal salió de la ventana, otro lo integra en el resumen. Solo el primer turno, que aún no " +
       "depende de la conversación, puede salir de la caché exacta o de la semántica (`cached`).",
-    // ponytail: respuesta JSON de una vez; pasar a SSE como /estimate/stream cuando el cliente quiera ver los parciales.
-    middleware: [
-      bodyLimit({
-        maxSize: settings.maxUploadBytes,
-        onError: (c) => c.json({ detail: `La petición pasa de ${Math.round(settings.maxUploadBytes / 1024 / 1024)} MB (MAX_UPLOAD_MB)` }, 413),
-      }),
-    ] as const,
-    request: {
-      params: SessionParams,
-      body: { content: { "multipart/form-data": { schema: SessionTurnForm } }, required: true },
-    },
-    responses: {
-      200: json(EstimationResponse, "Estimación del turno"),
-      400: llmErrors[400],
-      404: notFound,
-      413: json(ErrorDetail, "La petición pasa de MAX_UPLOAD_MB"),
-      415: json(ErrorDetail, "Un adjunto no es .pdf ni .docx"),
-      422: json(ValidationError, "La petición no cumple el esquema, o un adjunto no se puede leer"),
-      502: llmErrors[502],
-      503: llmErrors[503],
-    },
-  });
+  );
+
+  const estimateAcbRoute = turnRoute(
+    "/sessions/{session_id}/estimate-acb",
+    AcbResponse,
+    "Estimación del turno revisada por el Critic, con el rastro de cada ronda en `acb`",
+    "El mismo turno que /estimate, con Actor-Critic-Boss: el actor estima, un Critic (CRITIC_MODEL) lo audita y el Boss " +
+      "acepta, le devuelve al actor lo que marcó (hasta BOSS_MAX_ITERATIONS rondas) o se queda con el último borrador " +
+      "con las salvedades delante del summary. No usa las cachés. `acb` lleva el veredicto, la confianza y los issues de cada ronda.",
+  );
+
+  /** La sesión y el turno, con el texto de los adjuntos; o la respuesta de error (404, 415 o 422). */
+  async function readTurn(c: Context, sessionId: string, { transcript, attachments, ...form }: z.infer<typeof SessionTurnForm>) {
+    const session = store.get(sessionId);
+    if (!session) return c.json({ detail: "La sesión no existe" }, 404);
+    const extracted: { filename: string; text: string }[] = [];
+    for (const [index, file] of attachments.entries()) {
+      try {
+        extracted.push({ filename: file.name, text: await extractText(file.name, new Uint8Array(await file.arrayBuffer()), settings.maxAttachmentChars) });
+      } catch (error) {
+        if (error instanceof UnsupportedAttachmentError) return c.json({ detail: error.message }, 415);
+        if (error instanceof AttachmentExtractionError) {
+          return c.json({ detail: [{ type: "attachment_unreadable", loc: ["body", "attachments", index], msg: error.message }] }, 422);
+        }
+        throw error;
+      }
+    }
+    log("info", "session_turn", { session_id: session.id, transcript_chars: transcript.length, attachments: extracted.map(({ filename }) => filename) });
+    const turn: SessionTurn = { ...form, transcript, attachments: extracted };
+    return { session, turn };
+  }
+
+  /** 400 si salta un guardarraíl; un fallo del LLM, como en /estimate. */
+  function turnError(c: Context, error: unknown) {
+    if (error instanceof InputGuardrailViolation) return guardrailResponse(c, error);
+    const { status, detail } = llmError(error);
+    return c.json({ detail }, status);
+  }
 
   return fastApiRouter()
     .openapi(createSessionRoute, (c) => {
@@ -143,30 +189,22 @@ export function sessionsRouter({
       );
     })
     .openapi(estimateRoute, async (c) => {
-      const session = store.get(c.req.valid("param").session_id);
-      if (!session) return c.json({ detail: "La sesión no existe" }, 404);
-      const { transcript, attachments, ...form } = c.req.valid("form");
-
-      const extracted: { filename: string; text: string }[] = [];
-      for (const [index, file] of attachments.entries()) {
-        try {
-          extracted.push({ filename: file.name, text: await extractText(file.name, new Uint8Array(await file.arrayBuffer()), settings.maxAttachmentChars) });
-        } catch (error) {
-          if (error instanceof UnsupportedAttachmentError) return c.json({ detail: error.message }, 415);
-          if (error instanceof AttachmentExtractionError) {
-            return c.json({ detail: [{ type: "attachment_unreadable", loc: ["body", "attachments", index], msg: error.message }] }, 422);
-          }
-          throw error;
-        }
-      }
-      log("info", "session_turn", { session_id: session.id, transcript_chars: transcript.length, attachments: extracted.map(({ filename }) => filename) });
-
+      const read = await readTurn(c, c.req.valid("param").session_id, c.req.valid("form"));
+      if (!("turn" in read)) return read;
       try {
-        return c.json(toResponse(await estimator.estimateTurn(session, { ...form, transcript, attachments: extracted })), 200);
+        return c.json(toResponse(await estimator.estimateTurn(read.session, read.turn)), 200);
       } catch (error) {
-        if (error instanceof InputGuardrailViolation) return guardrailResponse(c, error);
-        const { status, detail } = llmError(error);
-        return c.json({ detail }, status);
+        return turnError(c, error);
+      }
+    })
+    .openapi(estimateAcbRoute, async (c) => {
+      const read = await readTurn(c, c.req.valid("param").session_id, c.req.valid("form"));
+      if (!("turn" in read)) return read;
+      try {
+        const estimation = await estimator.estimateTurnWithAcb(read.session, read.turn);
+        return c.json({ ...toResponse(estimation), acb: estimation.acb }, 200);
+      } catch (error) {
+        return turnError(c, error);
       }
     });
 }

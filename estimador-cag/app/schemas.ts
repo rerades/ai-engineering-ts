@@ -91,6 +91,31 @@ export const EstimationResult = z
   })
   .openapi("EstimationResult");
 
+/** Cuántas fases pide para cada nivel de detalle el prompt de las sesiones, con las mismas cifras. */
+export const PHASE_COUNT: Record<DetailLevel, readonly [min: number, max: number]> = { summary: [3, 5], medium: [5, 8], detailed: [8, 15] };
+
+/**
+ * EstimationResult más el número de fases del nivel de detalle, para los turnos de sesión. Va aparte porque
+ * /estimate sigue con prompts (v3) que no fijan las fases. Un fuera de alcance queda exento: es una sola fase.
+ */
+const withPhaseCount = (detailLevel: DetailLevel) => {
+  const [min, max] = PHASE_COUNT[detailLevel];
+  return EstimationResult.superRefine(({ phases, confidence_pct, summary }, ctx) => {
+    if (confidence_pct < LOW_CONFIDENCE_THRESHOLD || summary.startsWith(OUT_OF_SCOPE_PREFIX)) return;
+    if (phases.length >= min && phases.length <= max) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["phases"],
+      message: `Con detail_level "${detailLevel}" tiene que haber entre ${min} y ${max} fases y hay ${phases.length}: ${phases.length < min ? "divide las fases más grandes" : "agrupa las más pequeñas"} y vuelve a cuadrar los totales`,
+    });
+  });
+};
+export const SessionEstimationResult = {
+  summary: withPhaseCount("summary"),
+  medium: withPhaseCount("medium"),
+  detailed: withPhaseCount("detailed"),
+} satisfies Record<DetailLevel, z.ZodType<EstimationResult>>;
+
 export const CacheKind = z.enum(["exact", "semantic"]).openapi("CacheKind");
 
 export const EstimationResponse = z
@@ -100,6 +125,57 @@ export const EstimationResponse = z
     cached: CacheKind.nullable().openapi({ description: "De qué caché viene el resultado; null si lo generó el modelo ahora" }),
   })
   .openapi("EstimationResponse");
+
+// --- Actor-Critic-Boss ---------------------------------------------------------------------------
+// El Critic audita una estimación y devuelve este objeto, nunca texto libre: el Boss decide leyendo
+// verdict y la severidad de cada issue, sin interpretar prosa. No hay categoría para las sumas: EstimationResult ya las
+// impone, así que un error de cuentas del Critic solo podría ser un falso positivo que llega al usuario como salvedad.
+
+export const CriticIssue = z
+  .object({
+    category: z.enum(["hallucination", "scope_mismatch", "phase_imbalance", "missing_assumption", "unrealistic_estimate", "tier_mismatch"]),
+    severity: z.enum(["critical", "major", "minor"]),
+    field_path: z.string().min(1).max(120).openapi({ description: "Campo de la estimación: summary, total_cost_eur, phases[2].hours…" }),
+    description: z.string().min(5).max(500),
+    suggested_fix: z.string().max(300).nullable(),
+  })
+  .openapi("CriticIssue");
+
+export const CriticFeedback = z
+  .object({
+    verdict: z.enum(["accept", "needs_iteration", "reject"]),
+    issues: z.array(CriticIssue).max(12),
+    confidence_in_review: z.number().int().min(0).max(100),
+  })
+  .superRefine(({ verdict, issues }, ctx) => {
+    // Un issue minor no merece otra llamada al actor: con solo minors, el veredicto es accept.
+    if (verdict === "needs_iteration" && !issues.some(({ severity }) => severity !== "minor")) {
+      ctx.addIssue({ code: "custom", path: ["verdict"], message: "needs_iteration exige al menos un issue critical o major; con solo minors, accept" });
+    }
+    if (verdict === "reject" && issues.length === 0) {
+      ctx.addIssue({ code: "custom", path: ["issues"], message: "reject exige al menos un issue que explique por qué" });
+    }
+  })
+  .openapi("CriticFeedback");
+
+export const BossDecision = z.enum(["accept", "iterate", "synthesize"]).openapi("BossDecision");
+
+/** Una ronda de actor + critic, para enseñar en el panel qué marcó el Critic y qué decidió el Boss. */
+export const AcbIteration = z
+  .object({
+    iteration: z.number().int().min(0),
+    decision_after: BossDecision,
+    critic_verdict: CriticFeedback.shape.verdict,
+    critic_confidence: z.number().int().min(0).max(100),
+    issue_summary: z.array(z.string()).openapi({ description: "Los 5 primeros issues: [severity] category @ field_path" }),
+  })
+  .openapi("AcbIteration");
+
+export const BossTrace = z
+  .object({ iterations: z.array(AcbIteration), final_decision: BossDecision, iterations_run: z.number().int().min(0) })
+  .openapi("BossTrace");
+
+export const AcbResponse = EstimationResponse.extend({ acb: BossTrace }).openapi("AcbResponse");
 
 export const PromptPreview = z
   .object({ prompt_version: z.string(), system: z.string(), user: z.string() })
@@ -115,3 +191,9 @@ export type Phase = z.infer<typeof Phase>;
 export type EstimationResult = z.infer<typeof EstimationResult>;
 export type CacheKind = z.infer<typeof CacheKind>;
 export type EstimationResponse = z.infer<typeof EstimationResponse>;
+export type CriticIssue = z.infer<typeof CriticIssue>;
+export type CriticFeedback = z.infer<typeof CriticFeedback>;
+export type BossDecision = z.infer<typeof BossDecision>;
+export type AcbIteration = z.infer<typeof AcbIteration>;
+export type BossTrace = z.infer<typeof BossTrace>;
+export type AcbResponse = z.infer<typeof AcbResponse>;
