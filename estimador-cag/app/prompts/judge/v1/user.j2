@@ -1,0 +1,24 @@
+<transcripcion>
+{{ transcript }}
+</transcripcion>
+
+Tipo de proyecto: {{ project_type }}
+Nivel de detalle: {{ detail_level }}
+Formato: {{ output_format }}
+Audiencia (tier): {{ tier }}
+
+<estimacion>
+summary: {{ result.summary }}
+confidence_pct: {{ result.confidence_pct }}
+total_hours: {{ result.total_hours }}
+total_cost_eur: {{ result.total_cost_eur }}
+duration_weeks: {{ result.duration_weeks }}
+team: {{ result.team }}
+phases:
+{% for phase in result.phases %}
+- {{ loop.index0 }}: {{ phase.name }} | {{ phase.hours }} h | {{ phase.cost_eur }} EUR
+  summary: {{ phase.summary }}
+{% endfor %}
+</estimacion>
+
+Puntúa esta estimación. Devuelve el objeto del esquema.
