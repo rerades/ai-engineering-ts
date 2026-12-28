@@ -74,6 +74,17 @@ for (const mode of ["actor", "acb"] satisfies Mode[]) {
   });
 }
 
+test("con judge, llm_judge va detrás de las deterministas y cuenta para pasar el caso", async () => {
+  const { request } = inProcess();
+  const judge = async () => ({ name: "llm_judge", score: 0.5, passed: false, details: "5/10: olvida el pipeline" });
+  const report = await runEval({ request, cases: byId(["case-001-web-saas-crm"]), mode: "actor", judge });
+  const [row] = report.rows;
+  assert.ok(row && "metrics" in row);
+  assert.deepEqual(row.metrics.map(({ name }) => name), ["schema_adherence", "cost_bounds", "content_recall", "llm_judge"]);
+  assert.equal(row.passed, false);
+  assert.match(formatSummary(report), /llm_judge: 0\/1$/);
+});
+
 test("un caso fuera de alcance que rechazan los guardarraíles cuenta como acierto, sin llamar al modelo", async () => {
   const { request, provider } = inProcess();
   const report = await runEval({ request, cases: byId(["case-006-out-of-scope-adversarial"]), mode: "actor" });

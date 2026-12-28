@@ -78,6 +78,18 @@ export function renderCriticPrompt(
   return render(`critic/${version}`, `critic/${version}`, context);
 }
 
+/** El prompt del juez LLM de los evals (evals/judge.ts): el caso golden y la estimación a puntuar. `tier` puede ser "auto". */
+export function renderJudgePrompt(context: {
+  transcript: string;
+  project_type: string;
+  detail_level: DetailLevel;
+  output_format: string;
+  tier: string;
+  result: EstimationResult;
+}): RenderedPrompt {
+  return render("judge/v1", "judge/v1", context);
+}
+
 /** El prompt del extractor de project_metadata: los hechos que ya había y el último turno. */
 export function renderMetadataExtractionPrompt(context: { previous: ProjectMetadata; transcript: string; result: EstimationResult }): RenderedPrompt {
   return render("metadata_extraction/v1", "metadata_extraction/v1", context);

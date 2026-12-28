@@ -35,7 +35,7 @@ La captura es de la sesión 4, cuando la respuesta era Markdown y se pintaba a m
 | `app/prompts/metadata_extraction/v1/` | El prompt del extractor de `project_metadata` |
 | `app/prompts/conversation_summary/v1/` | El prompt del resumidor de los turnos que salen de la ventana |
 | `app/prompts/critic/` | El prompt del Critic de Actor-Critic-Boss, versionado como los de estimación (`v2` por defecto) |
-| `evals/` | `golden_dataset.json` (16 casos de la versión Python), `golden_dataset.es.json` (los mismos, calibrados para este estimador), `metrics.ts` (las métricas deterministas) y `run.ts` (`pnpm eval`) |
+| `evals/` | `golden_dataset.json` (16 casos de la versión Python), `golden_dataset.es.json` (los mismos, calibrados para este estimador), `metrics.ts` (las métricas deterministas), `judge.ts` (el juez LLM opcional) y `run.ts` (`pnpm eval`) |
 | `app/static/index.html` | La conversación, la memoria del proyecto, el historial (ventana, turnos anclados y resumen) y métricas de la última llamada |
 | `app/static/client.ts` | Lógica de la conversación, tipada con el contrato del servicio. Se sirve como `/client.js` sin tipos (`stripTypeScriptTypes`) |
 | `scripts/calibrate-semantic.ts` | Matriz de similitud de unas descripciones con el modelo de embeddings real, para elegir `SEMANTIC_CACHE_THRESHOLD` |
@@ -276,6 +276,7 @@ pnpm eval                                          # modo actor, los 16 casos ca
 pnpm eval --original                               # el dataset de Python, tal cual
 pnpm eval --mode acb --limit 5 --output /tmp/acb.json
 pnpm eval --http http://localhost:8000             # contra un servidor ya arrancado (con sus cachés)
+pnpm eval --llm-judge --judge-model openai/gpt-4o  # añade la métrica llm_judge (sin --judge-model, CRITIC_MODEL)
 pnpm eval | grep -v '^{'                           # solo la tabla: los logs de la app también van a stdout
 ```
 
@@ -286,8 +287,11 @@ Cada caso es el primer turno de una sesión nueva, en `/estimate` (`actor`) o en
 | `schema_adherence` | Las fases suman `total_cost_eur` y `total_hours`, un `confidence_pct` < 30 empieza por "Out of scope:" y el número de fases cae en `expected_phase_count_range`. zod ya impone las dos primeras: esto avisa si alguna regresa |
 | `cost_bounds` | `total_cost_eur` y `duration_weeks` dentro de `expected_cost_range_eur` y `expected_duration_weeks_range`. Si el caso espera fuera de alcance, el sobre de `enforceScope`: 0 € y 1 semana |
 | `content_recall` | Cada término de `expected_in_summary` (o una de sus formas, si es una lista) y al menos uno de `expected_technologies_any_of` aparecen en el summary o en el nombre o el summary de alguna fase, sin distinguir mayúsculas. No aplica a los fuera de alcance |
+| `llm_judge` | Solo con `--llm-judge`. Un LLM puntúa de 0 a 10 lo que un script no ve: fidelidad a la transcripción, cobertura de lo que pidió y excluyó el cliente, coherencia de las fases y utilidad para la audiencia. Pasa con 7 o más; `score` es la nota entre 10 y `details` lleva el razonamiento. No aplica a los fuera de alcance |
 
-Cada métrica da 1 o 0 (`score`), con el motivo en `details`. Si los guardarraíles de entrada rechazan (400) un caso que espera fuera de alcance, cuenta como su sobre (`prompt_version: "guardrail/prompt_injection"`): es el resultado esperado. `expected_tier` está en el dataset, pero ninguna métrica lo comprueba, tampoco en Python. Los tests (`tests/evals-*.test.ts`) corren el runner con un proveedor falso; `pnpm eval` es lo único que gasta tokens.
+**El juez LLM** (`evals/judge.ts`, prompt `judge/v1`) es la cima de la pirámide de tests de la sesión 5: pocos casos, caros y subjetivos, encima de las métricas deterministas, nunca en su lugar. Sigue la forma de GEval de DeepEval (criterios, pasos de evaluación y una nota con el razonamiento delante) con el proveedor y la salida estructurada que ya usa el servicio, sin añadir DeepEval. Conviene que el juez no sea el modelo que estima, para que no se puntúe a sí mismo: por eso existe `--judge-model`. Si el juez falla tras 3 intentos, la métrica falla con el motivo y el resto de la fila se conserva. Su nota no se ha calibrado todavía contra un juicio humano: el umbral de 7 sale de la escala del prompt ("defectos menores que no cambian ninguna decisión").
+
+Las deterministas dan 1 o 0 (`score`), con el motivo en `details`. Si los guardarraíles de entrada rechazan (400) un caso que espera fuera de alcance, cuenta como su sobre (`prompt_version: "guardrail/prompt_injection"`): es el resultado esperado. `expected_tier` está en el dataset, pero ninguna métrica lo comprueba, tampoco en Python. Los tests (`tests/evals-*.test.ts`) corren el runner con un proveedor falso; `pnpm eval` es lo único que gasta tokens.
 
 **En vivo** (`openai/gpt-4o-mini` como actor y como Critic, los 16 casos, una pasada por fila):
 

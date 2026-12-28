@@ -9,6 +9,7 @@
  *   pnpm eval --original                             # el dataset de Python, sin calibrar
  *   pnpm eval --mode acb --limit 5 --output /tmp/acb.json
  *   pnpm eval --http http://localhost:8000
+ *   pnpm eval --llm-judge                            # añade llm_judge (CRITIC_MODEL, o --judge-model)
  *
  * Sale con 0 solo si todos los casos pasan todas las métricas.
  */
@@ -25,6 +26,7 @@ import { createApp } from "../app/main.ts";
 import { BossDecision, EstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { createProvider } from "../app/services/providers.ts";
+import { type Judge, llmJudge } from "./judge.ts";
 import { CALIBRATED_DATASET, type GoldenCase, loadDataset, type MetricResult, ORIGINAL_DATASET, runAllMetrics } from "./metrics.ts";
 
 export const Mode = z.enum(["actor", "acb"]);
@@ -84,13 +86,20 @@ async function runCase(request: Request, golden: GoldenCase, mode: Mode) {
 }
 
 /** Los casos en orden, uno a uno. Un caso que falla (HTTP, red, esquema) es una fila con error, no corta la tanda. */
-export async function runEval({ request, cases, mode, onRow }: { request: Request; cases: GoldenCase[]; mode: Mode; onRow?: (row: Row) => void }): Promise<Report> {
+/** Con `judge`, cada fila lleva además su nota (llm_judge), después de las deterministas; la latencia no la incluye. */
+export async function runEval({
+  request,
+  cases,
+  mode,
+  judge,
+  onRow,
+}: { request: Request; cases: GoldenCase[]; mode: Mode; judge?: Judge; onRow?: (row: Row) => void }): Promise<Report> {
   const rows: Row[] = [];
   for (const golden of cases) {
     let row: Row;
     try {
       const { payload, latencyMs } = await runCase(request, golden, mode);
-      const metrics = runAllMetrics(golden, payload.result);
+      const metrics = [...runAllMetrics(golden, payload.result), ...(judge ? [await judge(golden, payload.result)] : [])];
       row = {
         id: golden.id,
         latency_ms: latencyMs,
@@ -140,17 +149,28 @@ function inProcess(): Request {
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { mode: { type: "string", default: "actor" }, limit: { type: "string" }, http: { type: "string" }, output: { type: "string" }, original: { type: "boolean", default: false } },
+    options: {
+      mode: { type: "string", default: "actor" },
+      limit: { type: "string" },
+      http: { type: "string" },
+      output: { type: "string" },
+      original: { type: "boolean", default: false },
+      "llm-judge": { type: "boolean", default: false },
+      "judge-model": { type: "string" },
+    },
   });
   const mode = Mode.parse(values.mode);
   const dataset = values.original ? ORIGINAL_DATASET : CALIBRATED_DATASET;
   const cases = loadDataset(dataset).slice(0, values.limit === undefined ? undefined : z.coerce.number().int().min(1).parse(values.limit));
   const { http } = values;
   const request: Request = http ? (path, init) => fetch(new URL(path, http), init) : inProcess();
+  const settings = getSettings();
+  const judgeModel = values["judge-model"] ?? settings.criticModel;
+  const judge = values["llm-judge"] ? llmJudge(createProvider(settings, judgeModel)) : undefined;
 
   // Los logs de la app también van a stdout, en JSON: `pnpm eval | grep -v '^{'` deja solo la tabla.
-  console.log(`Running ${cases.length} cases from ${dataset.pathname.split("/").pop()} against mode=${mode}`);
-  const report = await runEval({ request, cases, mode, onRow: (row) => console.log(formatRow(row)) });
+  console.log(`Running ${cases.length} cases from ${dataset.pathname.split("/").pop()} against mode=${mode}${judge ? ` with llm_judge (${judgeModel})` : ""}`);
+  const report = await runEval({ request, cases, mode, judge, onRow: (row) => console.log(formatRow(row)) });
   console.log(`\n${formatSummary(report)}`);
   if (values.output) {
     writeFileSync(values.output, JSON.stringify(report, null, 2));
