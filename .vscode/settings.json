@@ -28,5 +28,6 @@
         "titleBar.inactiveBackground": "#3d4b0c99",
         "titleBar.inactiveForeground": "#e7e7e799"
     },
-    "peacock.color": "#3d4b0c"
+    "peacock.color": "#3d4b0c",
+    "python.terminal.useEnvFile": true
 }
