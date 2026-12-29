@@ -80,7 +80,18 @@ export function parsePredictions(markdown: string): string[][] {
 
 type Call = { role: string; cost_usd: number | null };
 
-export function buildReport({ rows, calls, predictions }: { rows: CsvRow[]; calls: Call[]; predictions: string | null }): string {
+export function buildReport({
+  rows,
+  calls,
+  predictions,
+  sessionBudgetUsd,
+}: {
+  rows: CsvRow[];
+  calls: Call[];
+  predictions: string | null;
+  /** El presupuesto por sesión: el runner solo vigila el de cada turno, así que este se comprueba aquí, sumando. */
+  sessionBudgetUsd?: number;
+}): string {
   const seed = Number(rows[0]?.run_seed ?? 1);
   const median = (sample: readonly number[]) => percentile(sample, 50);
   const p95 = (sample: readonly number[]) => percentile(sample, 95);
@@ -343,6 +354,20 @@ export function buildReport({ rows, calls, predictions }: { rows: CsvRow[]; call
     "",
   );
 
+  // Coste por sesión: suma de los turnos de cada session_id (la sonda incluida).
+  out.push("## Coste por sesión", "");
+  const perSession = [...groupBy(sessions, (row) => `${row.scenario}\t${row.n_turns}\t${row.attachment_kb}`)]
+    .sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))
+    .map(([key, group]) => {
+      const totals = [...groupBy(group, (row) => row.session_id ?? "")].map(([, turns]) => nums(turns, "cost_usd").reduce((a, b) => a + b, 0));
+      const over = sessionBudgetUsd === undefined ? "—" : `${totals.filter((total) => total > sessionBudgetUsd).length}/${totals.length}`;
+      return [...key.split("\t"), totals.length, usd(median(totals)), usd(Math.max(...totals)), over] as (string | number)[];
+    });
+  out.push(
+    table(["escenario", "N", "adjunto KB", "sesiones", "P50 USD", "máx USD", `sobre ${sessionBudgetUsd === undefined ? "presupuesto" : usd(sessionBudgetUsd)}`], perSession),
+    "",
+  );
+
   // Constantes.
   out.push("## Constantes medidas (no se cambian)", "");
   out.push(
@@ -372,6 +397,7 @@ if (import.meta.main) {
       input: { type: "string", default: "evals/stress/results.csv" },
       output: { type: "string", default: "evals/stress/REPORT.md" },
       predictions: { type: "string", default: "evals/stress/PREDICTIONS.md" },
+      "session-budget-usd": { type: "string" },
     },
   });
   const rows = parseCsv(readFileSync(values.input, "utf8"));
@@ -380,6 +406,6 @@ if (import.meta.main) {
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Call);
   const predictions = existsSync(values.predictions) ? readFileSync(values.predictions, "utf8") : null;
-  writeFileSync(values.output, buildReport({ rows, calls, predictions }));
+  writeFileSync(values.output, buildReport({ rows, calls, predictions, sessionBudgetUsd: values["session-budget-usd"] === undefined ? undefined : Number(values["session-budget-usd"]) }));
   process.stderr.write(`${values.output}: ${rows.length} filas, ${calls.length} llamadas\n`);
 }
