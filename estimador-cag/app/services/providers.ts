@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import type { ProviderName, ProviderSettings, Settings } from "../config.ts";
 import { errorMessage, log } from "../log.ts";
+import { startWire, type Wire } from "../observe.ts";
 
 const OPENAI_TEMPERATURE = 0.2; // estimar es casi determinista
 const OPENAI_MAX_TOKENS = 4000; // techo de seguridad, no control de longitud (15 fases en JSON caben)
@@ -31,6 +32,8 @@ export type Completion = {
   readonly cached: boolean;
   /** El modelo se negó a responder: un intento fallido más, no una caída del proveedor. */
   readonly refusal?: string;
+  /** La petición HTTP que lo trajo: estado, cabeceras de rate limit, usage sin tocar. Los proveedores falsos no lo traen. */
+  readonly wire?: Wire;
 };
 
 export type StreamItem = { readonly kind: "text"; readonly text: string } | { readonly kind: "done"; readonly completion: Completion };
@@ -61,15 +64,19 @@ function createOpenAIProvider({ model, apiKey, baseUrl }: ProviderSettings, opti
     label: `openai:${model}`,
 
     async *stream({ system, messages }, format) {
-      const stream = await client.chat.completions.create({
-        model,
-        messages: [{ role: "system", content: system }, ...messages],
-        response_format: zodResponseFormat(format, "estimation"),
-        temperature: OPENAI_TEMPERATURE,
-        max_tokens: OPENAI_MAX_TOKENS,
-        stream: true,
-        stream_options: { include_usage: true },
-      });
+      const sent = [{ role: "system" as const, content: system }, ...messages];
+      const wire = startWire(sent);
+      const { data: stream, response } = await client.chat.completions
+        .create({
+          model,
+          messages: sent,
+          response_format: zodResponseFormat(format, "estimation"),
+          temperature: OPENAI_TEMPERATURE,
+          max_tokens: OPENAI_MAX_TOKENS,
+          stream: true,
+          stream_options: { include_usage: true },
+        })
+        .withResponse();
       const parts: string[] = [];
       const refusal: string[] = [];
       let served = model;
@@ -97,6 +104,7 @@ function createOpenAIProvider({ model, apiKey, baseUrl }: ProviderSettings, opti
           outputTokens: usage.completion_tokens,
           costUsd: openRouterCost(usage),
           cached: false,
+          wire: wire(response, usage, usage.prompt_tokens_details?.cached_tokens),
         },
       };
     },
@@ -111,6 +119,7 @@ function createAnthropicProvider({ model, apiKey, baseUrl }: ProviderSettings, o
 
     async *stream({ system, messages }, format) {
       let costUsd: number | null = null;
+      const wire = startWire({ system, messages });
       const stream = client.messages.stream({
         model,
         max_tokens: ANTHROPIC_MAX_TOKENS,
@@ -118,6 +127,7 @@ function createAnthropicProvider({ model, apiKey, baseUrl }: ProviderSettings, o
         messages: [...messages],
         output_config: { format: anthropicFormat(format) },
       });
+      const { response } = await stream.withResponse(); // antes del primer evento: un fallo HTTP sigue yendo al respaldo
       for await (const event of stream) {
         if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
           yield { kind: "text", text: event.delta.text };
@@ -126,7 +136,8 @@ function createAnthropicProvider({ model, apiKey, baseUrl }: ProviderSettings, o
           costUsd = openRouterCost(event.usage);
         }
       }
-      yield { kind: "done", completion: fromMessage(await stream.finalMessage(), costUsd) };
+      const message = await stream.finalMessage();
+      yield { kind: "done", completion: { ...fromMessage(message, costUsd), wire: wire(response, message.usage, message.usage.cache_read_input_tokens) } };
     },
   };
 }
