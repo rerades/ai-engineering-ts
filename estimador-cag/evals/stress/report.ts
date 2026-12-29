@@ -1,0 +1,385 @@
+/**
+ * REPORT.md a partir del CSV y el JSONL de run.ts: la tabla resumen por escenario × adjunto con P50/P95 e IC 95 %
+ * (bootstrap con la semilla del run), las tres curvas como tablas, los codos, las ráfagas, el marcador de
+ * PREDICTIONS.md y la conciliación de costes. Los dos párrafos de lectura quedan como TODO: se escriben tras el run real.
+ *
+ *   node evals/stress/report.ts --input evals/stress/results.csv --output evals/stress/REPORT.md
+ */
+
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+
+import { parseSettings } from "../../app/config.ts";
+import { jsonlPath } from "./run.ts";
+import { bootstrapCI, coefficientOfVariation, type Interval, mean, percentile, repeatsFromPilot, twoSegmentFit } from "./stats.ts";
+
+export type CsvRow = Record<string, string>;
+
+/** El CSV que escribe run.ts: comillas dobles para los campos con coma, comilla o salto de línea. */
+export function parseCsv(text: string): CsvRow[] {
+  const records: string[][] = [];
+  let field = "";
+  let record: string[] = [];
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (char === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (char === '"') quoted = false;
+      else field += char;
+    } else if (char === '"') quoted = true;
+    else if (char === ",") {
+      record.push(field);
+      field = "";
+    } else if (char === "\n") {
+      records.push([...record, field]);
+      record = [];
+      field = "";
+    } else field += char;
+  }
+  if (field || record.length) records.push([...record, field]);
+  const [header = [], ...body] = records;
+  return body.map((values) => Object.fromEntries(header.map((column, i) => [column, values[i] ?? ""])));
+}
+
+const num = (value: string | undefined) => (value === undefined || value === "" ? null : Number(value));
+const nums = (rows: readonly CsvRow[], column: string) => rows.map((row) => num(row[column])).filter((value): value is number => value !== null && Number.isFinite(value));
+const fmt = (value: number | null | undefined, digits = 0) => (value === null || value === undefined || Number.isNaN(value) ? "—" : value.toFixed(digits));
+const usd = (value: number | null | undefined) => fmt(value, 6);
+const ci = ({ estimate, lo, hi }: Interval) => (Number.isNaN(estimate) ? "—" : `${fmt(estimate)} [${fmt(lo)}, ${fmt(hi)}]`);
+const rate = (rows: readonly CsvRow[], test: (row: CsvRow) => boolean) => (rows.length ? fmt(rows.filter(test).length / rows.length, 2) : "—");
+const avg = (rows: readonly CsvRow[], column: string) => fmt(mean(nums(rows, column)), 2);
+const table = (header: string[], body: (string | number)[][]) =>
+  [`| ${header.join(" | ")} |`, `| ${header.map(() => "---").join(" | ")} |`, ...body.map((cells) => `| ${cells.join(" | ")} |`)].join("\n");
+const groupBy = <T>(items: readonly T[], key: (item: T) => string) => {
+  const groups = new Map<string, T[]>();
+  for (const item of items) groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
+  return groups;
+};
+
+/** Las filas que miden al modelo: respondieron y no salieron de una caché. */
+const measured = (rows: readonly CsvRow[]) => rows.filter((row) => row.http_status === "200" && row.cache_hit_kind === "none");
+
+/** Las filas de PREDICTIONS.md que son predicciones: las de su tabla, sin la cabecera ni el separador. */
+export function parsePredictions(markdown: string): string[][] {
+  return markdown
+    .split("\n")
+    .filter((line) => line.trim().startsWith("|"))
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^\||\|$/g, "")
+        .split("|")
+        .map((cell) => cell.trim()),
+    )
+    .filter((cells) => !cells.every((cell) => /^:?-+:?$/.test(cell)))
+    .slice(1);
+}
+
+type Call = { role: string; cost_usd: number | null };
+
+export function buildReport({ rows, calls, predictions }: { rows: CsvRow[]; calls: Call[]; predictions: string | null }): string {
+  const seed = Number(rows[0]?.run_seed ?? 1);
+  const median = (sample: readonly number[]) => percentile(sample, 50);
+  const p95 = (sample: readonly number[]) => percentile(sample, 95);
+  const sessions = rows.filter((row) => row.unit === "session");
+  const bursts = rows.filter((row) => row.unit === "burst");
+  const models = [...new Set(rows.map((row) => row.model).filter(Boolean))];
+  const dryRun = models.some((model) => model?.includes("dry-run"));
+  const defaults = parseSettings({ OPENAI_API_KEY: "x" });
+  const out: string[] = [];
+
+  out.push("# Stress test del CAG: dónde rompe", "");
+  if (dryRun) out.push("> **DRY-RUN.** Estas cifras salen del proveedor falso de `--dry-run`: prueban la tubería, no dicen nada del CAG.", "");
+  out.push(
+    `Generado por \`evals/stress/report.ts\` a partir de ${rows.length} filas (${new Set(sessions.map((r) => r.session_id)).size} sesiones, ` +
+      `${bursts.length} turnos en ráfaga) y ${calls.length} llamadas. Modelo: ${models.join(", ") || "—"}. Semilla: ${seed}. ` +
+      `Errores: ${rows.filter((row) => row.http_status !== "200").length}.`,
+    "",
+    "Latencias en ms, con IC 95 % por bootstrap entre corchetes. Las latencias y los codos excluyen las filas con error y los aciertos de caché.",
+    "",
+  );
+
+  // Tabla resumen: escenario × tamaño de adjunto.
+  out.push("## Resumen por escenario y adjunto", "");
+  const cells = [...groupBy(sessions, (row) => `${row.scenario}\t${row.attachment_kb}`)].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
+  out.push(
+    table(
+      [
+        "escenario",
+        "adjunto KB",
+        "turnos",
+        "P50 latencia",
+        "P95 latencia",
+        "coste total USD",
+        "pasa latency_budget",
+        "pasa cost_budget",
+        "hit exacta",
+        "hit semántica",
+        "recall guardado",
+        "recall fuera de ventana",
+        "recall usado",
+      ],
+      cells.map(([key, group]) => {
+        const [scenario, kb] = key.split("\t");
+        const latency = nums(measured(group), "latency_ms");
+        const first = group.filter((row) => row.turn_index === "1");
+        const probes = group.filter((row) => row.is_probe === "true");
+        return [
+          scenario ?? "",
+          kb ?? "",
+          group.length,
+          ci(bootstrapCI(latency, median, { seed })),
+          ci(bootstrapCI(latency, p95, { seed })),
+          usd(nums(group, "cost_usd").reduce((a, b) => a + b, 0)),
+          avg(group, "latency_budget"),
+          avg(group, "cost_budget"),
+          rate(first, (row) => row.cache_hit_kind === "exact"),
+          rate(first, (row) => row.cache_hit_kind === "semantic"),
+          avg(probes, "stored_recall"),
+          avg(probes, "evicted_recall"),
+          avg(probes, "probe_recall"),
+        ];
+      }),
+    ),
+    "",
+    "Hit rates sobre los primeros turnos (los únicos que consultan las cachés). Recall sobre la fila de la sonda: guardado = el hecho está en " +
+      "summary, anclas o metadatos (MemoryDriftMetric); fuera de ventana = lo mismo, solo con los hechos de turnos que ya salieron de la ventana; " +
+      "usado = el hecho aparece en la respuesta a la sonda (probe_recall).",
+    "",
+  );
+
+  // Curva 1: latencia vs tokens de entrada.
+  out.push("## Curva 1: latencia vs tokens_in", "");
+  const timed = measured(sessions)
+    .map((row) => [num(row.tokens_in) ?? 0, num(row.latency_ms) ?? 0] as const)
+    .sort(([a], [b]) => a - b);
+  const bins = 8;
+  out.push(
+    table(
+      ["tramo", "tokens_in", "n", "P50 latencia", "P95 latencia"],
+      Array.from({ length: Math.min(bins, timed.length) }, (_, b) => {
+        const slice = timed.slice(Math.floor((b * timed.length) / bins), Math.floor(((b + 1) * timed.length) / bins));
+        const latency = slice.map(([, ms]) => ms);
+        return [b + 1, `${slice[0]?.[0] ?? "—"}–${slice.at(-1)?.[0] ?? "—"}`, slice.length, fmt(median(latency)), fmt(p95(latency))];
+      }).filter(([, , n]) => n !== 0),
+    ),
+    "",
+    "Tramos con el mismo número de turnos (cuantiles de tokens_in).",
+    "",
+  );
+
+  // Las curvas 2 y 3 aíslan N: solo el adjunto más pequeño del run (0 KB si se midió), que si no el turno 1 lleva el PDF.
+  const baseKb = Math.min(...nums(sessions, "attachment_kb"));
+  const base = sessions.filter((row) => num(row.attachment_kb) === baseKb);
+
+  // Curva 2: coste acumulado vs turno, con las sesiones más largas de cada escenario.
+  out.push("## Curva 2: coste acumulado vs turn_index", "");
+  const byScenario = groupBy(base, (row) => row.scenario ?? "");
+  const scenarioIds = [...byScenario.keys()].sort();
+  const curves = new Map(
+    scenarioIds.map((id) => {
+      const group = byScenario.get(id) ?? [];
+      const longest = Math.max(...nums(group, "n_turns"));
+      const perTurn = groupBy(
+        group.filter((row) => num(row.n_turns) === longest),
+        (row) => row.turn_index ?? "",
+      );
+      const turns = [...perTurn.keys()].map(Number).sort((a, b) => a - b);
+      let cumulative = 0;
+      return [id, new Map(turns.map((turn) => [turn, { cost: mean(nums(perTurn.get(String(turn)) ?? [], "cost_usd")), cumulative: (cumulative += mean(nums(perTurn.get(String(turn)) ?? [], "cost_usd"))) }]))];
+    }),
+  );
+  const maxTurn = Math.max(0, ...[...curves.values()].flatMap((curve) => [...curve.keys()]));
+  out.push(
+    table(
+      ["turno", ...scenarioIds.map((id) => `${id} (acumulado USD)`)],
+      Array.from({ length: maxTurn }, (_, i) => [i + 1, ...scenarioIds.map((id) => usd(curves.get(id)?.get(i + 1)?.cumulative))]),
+    ),
+    "",
+    table(
+      ["escenario", "coste turno 1 USD", "coste último turno USD", "último / primero"],
+      scenarioIds.map((id) => {
+        const curve = [...(curves.get(id)?.values() ?? [])];
+        const first = curve[0]?.cost ?? Number.NaN;
+        const last = curve.at(-1)?.cost ?? Number.NaN;
+        return [id, usd(first), usd(last), `${fmt(last / first, 1)}×`];
+      }),
+    ),
+    "",
+    `Media por turno de las sesiones de N máximo (la última fila de cada escenario es la sonda), con adjunto de ${baseKb} KB y todas las repeticiones.`,
+    "",
+  );
+
+  // Curva 3: recall vs N.
+  out.push("## Curva 3: recall vs N (MemoryDriftMetric y sonda)", "");
+  const probes = base.filter((row) => row.is_probe === "true");
+  const lengths = [...new Set(nums(probes, "n_turns"))].sort((a, b) => a - b);
+  out.push(
+    table(
+      ["N", ...scenarioIds.flatMap((id) => [`${id} guardado`, `${id} fuera de ventana`, `${id} usado`, `${id} obsoleto`])],
+      lengths.map((n) => [
+        n,
+        ...scenarioIds.flatMap((id) => {
+          const group = probes.filter((row) => row.scenario === id && num(row.n_turns) === n);
+          return [avg(group, "stored_recall"), avg(group, "evicted_recall"), avg(group, "probe_recall"), avg(group, "stale_retention")];
+        }),
+      ]),
+    ),
+    "",
+    `Con adjunto de ${baseKb} KB. Obsoleto = hechos ya sustituidos (React Native tras el turno 5, 30.000 € tras el 8) que la sesión sigue guardando.`,
+    "",
+  );
+
+  // Adjuntos.
+  out.push("## Adjuntos: tamaño, truncado y agujas", "");
+  const firstTurns = sessions.filter((row) => row.turn_index === "1");
+  out.push(
+    table(
+      ["adjunto KB", "n", "chars de adjunto (media)", "tokens_in (media)", "P50 latencia", "recall de agujas", "agujas encontradas"],
+      [...groupBy(firstTurns, (row) => row.attachment_kb ?? "")]
+        .sort(([a], [b]) => Number(a) - Number(b))
+        .map(([kb, group]) => {
+          const found = [...groupBy(group.flatMap((row) => (row.needles_found ?? "").split(" ").filter(Boolean)), (id) => id)].map(([id, hits]) => `${id}×${hits.length}`);
+          return [kb, group.length, avg(group, "attachments_total_chars"), avg(group, "tokens_in"), fmt(median(nums(measured(group), "latency_ms"))), avg(group, "needle_recall"), found.join(" ") || "—"];
+        }),
+    ),
+    "",
+    `Cada adjunto se corta en MAX_ATTACHMENT_CHARS (${defaults.maxAttachmentChars.toLocaleString("es-ES")} por defecto): la aguja needle_past_cap no debería aparecer nunca.`,
+    "",
+  );
+
+  // Ráfagas.
+  out.push("## Ráfagas: primeros turnos a la vez", "");
+  out.push(
+    table(
+      ["concurrencia", "n", "P50 latencia", "P95 latencia", "CV latencia", "errores"],
+      [...groupBy(bursts, (row) => row.burst_concurrency ?? "")]
+        .sort(([a], [b]) => Number(a) - Number(b))
+        .map(([c, group]) => {
+          const latency = nums(measured(group), "latency_ms");
+          return [c, group.length, ci(bootstrapCI(latency, median, { seed })), ci(bootstrapCI(latency, p95, { seed })), fmt(coefficientOfVariation(latency), 2), group.filter((row) => row.http_status !== "200").length];
+        }),
+    ),
+    "",
+  );
+
+  // Codos.
+  out.push("## Codos (ajuste de dos rectas)", "");
+  const fits: [string, (readonly [number, number])[]][] = [
+    ["latency_ms vs tokens_in", [...timed]],
+    [
+      "cost_usd por turno vs turn_index",
+      base.filter((row) => row.is_probe !== "true" && row.http_status === "200").map((row) => [num(row.turn_index) ?? 0, num(row.cost_usd) ?? 0] as const),
+    ],
+    ["probe_recall vs N", probes.filter((row) => row.probe_recall !== "").map((row) => [num(row.n_turns) ?? 0, num(row.probe_recall) ?? 0] as const)],
+  ];
+  out.push(
+    table(
+      ["curva", "codo en x =", "pendiente antes", "pendiente después", "SSE dos rectas / una"],
+      fits.map(([name, points]) => {
+        const fit = twoSegmentFit(points);
+        if (!fit) return [name, "—", "—", "—", "—"];
+        return [name, fit.breakpoint, fmt(fit.left.slope, 6), fmt(fit.right.slope, 6), fmt(fit.singleSse ? fit.sse / fit.singleSse : Number.NaN, 2)];
+      }),
+    ),
+    "",
+    "Un cociente de SSE cercano a 1 significa que dos rectas no explican mejor que una: no hay codo.",
+    "",
+  );
+
+  // Repeticiones.
+  out.push("## Cuántas repeticiones hacen falta", "");
+  out.push(
+    "Regla: tantas muestras como hagan que la semianchura del IC 95 % de la P50 de latencia sea ≤ 10 % de la propia P50, suponiendo que la " +
+      "semianchura encoge con 1/√n desde la del piloto: n = ⌈n_piloto · (h_piloto / (0,1 · P50))²⌉. Se mide sobre los primeros turnos de cada celda.",
+    "",
+    table(
+      ["escenario", "adjunto KB", "n piloto", "P50", "semianchura relativa", "n necesario"],
+      cells.map(([key, group]) => {
+        const [scenario, kb] = key.split("\t");
+        const latency = nums(measured(group.filter((row) => row.turn_index === "1")), "latency_ms");
+        const rule = latency.length >= 2 ? repeatsFromPilot(latency, { seed }) : null;
+        return [scenario ?? "", kb ?? "", latency.length, fmt(rule?.p50), rule ? `${fmt(rule.relativeHalfWidth * 100, 1)} %` : "—", rule ? fmt(rule.n) : "—"];
+      }),
+    ),
+    "",
+  );
+
+  // Predicciones.
+  out.push("## Predicciones", "");
+  const predicted = predictions ? parsePredictions(predictions) : [];
+  out.push(
+    predicted.length
+      ? table(
+          ["id", "predicción", "observado", "¿acierta?"],
+          predicted.map(([id = "", prediction = ""]) => [id, prediction, "TODO", "TODO"]),
+        )
+      : "Sin PREDICTIONS.md (o sin filas en su tabla): escribe las predicciones antes del run real.",
+    "",
+  );
+
+  // Conciliación de costes.
+  out.push("## Conciliación de costes", "");
+  const csvTotal = nums(rows, "cost_usd").reduce((a, b) => a + b, 0);
+  const jsonlTotal = calls.reduce((total, { cost_usd }) => total + (cost_usd ?? 0), 0);
+  const byRole = [...groupBy(calls, ({ role }) => role)].map(([role, group]) => [role, group.length, usd(group.reduce((t, { cost_usd }) => t + (cost_usd ?? 0), 0))] as (string | number)[]);
+  out.push(
+    table(
+      ["fuente", "USD"],
+      [
+        ["suma de cost_usd del CSV (por turno)", usd(csvTotal)],
+        ["suma de cost_usd del JSONL (por llamada)", usd(jsonlTotal)],
+        ["total del panel del proveedor", "TODO (rellenar tras el run)"],
+      ],
+    ),
+    "",
+    table(["rol", "llamadas", "USD"], byRole),
+    "",
+    `Llamadas sin coste informado: ${calls.filter(({ cost_usd }) => cost_usd === null).length}. Turnos con cost_complete=false: ${rows.filter((row) => row.cost_complete === "false").length}. ` +
+      "Los reintentos internos del SDK (LLM_RETRIES) no se ven aquí: los cobra el proveedor y solo aparecen en su panel.",
+    "",
+  );
+
+  // Constantes.
+  out.push("## Constantes medidas (no se cambian)", "");
+  out.push(
+    table(
+      ["constante", "valor por defecto", "nota"],
+      [
+        ["SESSION_MAX_TURNS", defaults.sessionMaxTurns, "la ventana del historial"],
+        ["MAX_ATTACHMENT_CHARS", defaults.maxAttachmentChars, "el ejercicio habla de 60.000: este repo corta en 20.000"],
+        ["transcript del formulario", "20.000 caracteres", "SessionTurnForm"],
+        ["MAX_ATTACHMENTS", 5, "por turno"],
+        ["STRUCTURED_MAX_ATTEMPTS", defaults.structuredMaxAttempts, "cada reintento se paga"],
+      ],
+    ),
+    "",
+    "Valores por defecto de app/config.ts; si el run usó otro .env, mandan los de ese .env.",
+    "",
+  );
+
+  out.push("## Dónde empieza a romperse mi CAG y por qué", "", "TODO: primer párrafo de lectura, escrito tras el run real, con al menos una cifra concreta.", "");
+  out.push("TODO: segundo párrafo de lectura: qué dimensión domina (latencia, coste o memoria) y qué caso límite justifica pasar a RAG.", "");
+  return out.join("\n");
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({
+    options: {
+      input: { type: "string", default: "evals/stress/results.csv" },
+      output: { type: "string", default: "evals/stress/REPORT.md" },
+      predictions: { type: "string", default: "evals/stress/PREDICTIONS.md" },
+    },
+  });
+  const rows = parseCsv(readFileSync(values.input, "utf8"));
+  const calls = readFileSync(jsonlPath(values.input), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Call);
+  const predictions = existsSync(values.predictions) ? readFileSync(values.predictions, "utf8") : null;
+  writeFileSync(values.output, buildReport({ rows, calls, predictions }));
+  process.stderr.write(`${values.output}: ${rows.length} filas, ${calls.length} llamadas\n`);
+}

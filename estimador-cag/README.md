@@ -321,6 +321,23 @@ Con `v8` en el calibrado, `cost_bounds` pasa de 4 a 9 en los dos modos y `schema
 - **`cost_bounds`** sigue en 4/16. En `actor` pasan los dos fuera de alcance, la reserva de la cafetería y el MVP de 2 semanas; en `acb`, el CRM en lugar del caso vago. Todos los demás fallan por abajo, y la tarifa no lo explica. El portal HIPAA sale en 13.500-15.700 € (270-314 h) con un rango calibrado de 48.000-200.000 €; la fintech, en 16.000-20.500 € con 64.000-280.000 €. El límite son los ejemplos de calibración del prompt. Los tres de `v7` (`examples.j2`) son de 148, 154 y 268 h (7.400-13.400 €), y el modelo dimensiona cerca de ellos. Los de Python son de 360 y 800 h (22.500-52.000 €), y sus rangos salen de ahí. La duración también falla por abajo en los proyectos grandes (8 semanas para HIPAA con 10-26): Python manda sumar las semanas de las fases en secuencia, y `v7` solo pide una "duración estimada". No se ha aflojado ningún rango: medir esa diferencia es lo que tiene que hacer el eval.
 - **`acb` con `critic/v2`**: 14 de los 15 casos que llegan al modelo acaban en `accept` (13 a la primera) y uno en `synthesize`, frente a 1 y 14 con `critic/v1`. Ningún `accept` es el respaldo por fallo del Critic: hay 18 `critic_completed` para 18 rondas y ningún `critic_failed_fallback_accept`. Cuesta la mitad (0,024 $ frente a 0,046 $) y tarda la mitad (15,7 s frente a 31,6 s), y sigue costando el doble que `actor`. No mueve las métricas: acepta costes que el dataset da por bajos. Lo más probable, sin medirlo, es que su regla de `unrealistic_estimate` compare contra la tarifa de 50 €/h y el equipo que propone el actor, no contra lo que suele costar un proyecto así. En esta pasada, además, el actor estimó el caso vago (3.000 €, 4 semanas) en vez de declararlo fuera de alcance, y el Critic lo aceptó. En modo `actor` ese caso pasó.
 
+### Stress test del CAG (sesión 6)
+
+`evals/stress/` mide dónde rompe el CAG antes de pasar a RAG: latencia, coste y memoria por turno. No optimiza nada: ninguna constante (`SESSION_MAX_TURNS`, `MAX_ATTACHMENT_CHARS`) se toca.
+
+- **Observación por turno** (`app/observe.ts`): cada llamada al LLM o a los embeddings deja un `CallRecord` (rol, intento, estado HTTP, cabeceras de rate limit, tokens cacheados, coste informado, usage sin tocar, hash de los mensajes enviados) en un `AsyncLocalStorage` por turno, así dos turnos a la vez no se mezclan. Cada turno, también el que falla, deja un `turn_observed` en el log y en `GET /sessions/{id}` (`last_turn_observed`, y el texto de los turnos anclados).
+- **Escenarios** (`scenarios.ts`): `growing`, `pivot` (React Native → Flutter en el turno 5) y `contradiction-anchored`/`contradiction-plain` (30.000 € en el turno 3 y 80.000 € en el 8; la primera ancla por `budget_locked`, la segunda no), de N ∈ {1, 3, 6, 10, 20} turnos más una sonda que pide los hechos.
+- **Adjuntos** (`fixtures/build-pdfs.ts`): PDF deterministas de 5, 20, 50 y 100 KB de texto con agujas al 10, 50 y 90 % y otra pasado el carácter 20.000. Se regeneran en `fixtures/out/` (no se versiona).
+- **Métricas** (`metrics.ts`): `latencyBudgetMetric` y `costBudgetMetric` (sin presupuesto por defecto), `memoryDriftMetric` (¿está guardado?), `probeRecallMetric` (¿lo usa?) y `budgetShiftMetric`, con emparejador `exact` o `normalized` ("30k€" = "30.000 EUR").
+
+```bash
+node evals/stress/run.ts --dry-run --repeats 1 --output /tmp/stress.csv   # proveedor falso: no gasta nada
+node evals/stress/run.ts --max-usd 2 --latency-budget-ms 4000 --cost-budget-usd 0.01 --scenarios growing --lengths 1,6 --attachment-sizes 0 --repeats 1 --burst ""
+node evals/stress/report.ts --input evals/stress/results.csv --output evals/stress/REPORT.md
+```
+
+Sin `--dry-run`, `--max-usd` es obligatorio: el run se corta cuando la suma del coste que informa el proveedor llega al tope, o cuando un turno no lo informa. Las predicciones van en `evals/stress/PREDICTIONS.md` antes del run real; los dos párrafos de lectura de REPORT.md, después.
+
 ## Salida estructurada
 
 La respuesta del modelo es un JSON con este esquema (`EstimationResult` en `app/schemas.ts`):
