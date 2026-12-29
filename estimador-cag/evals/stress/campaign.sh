@@ -9,6 +9,9 @@
 # primeros turnos por celda, semianchura ≈ 20 %, suficiente para separar efectos de 1,5×. ±10 % pediría ~15
 # repeticiones (unos 20 USD y 35 h), fuera del tope de 15 USD. Tope por trozo: 1,5 USD (9 trozos < 15 USD).
 set -eu
+# Todo va dentro de main y el script acaba en `main "$@"; exit`: sh lee el fichero entero antes de ejecutar nada, así
+# que editarlo con un trozo en marcha ya no cambia lo que ese trozo ejecuta (sh lee el script por bytes según avanza).
+main() {
 cd "$(dirname "$0")/../.."
 mkdir -p evals/stress/runs
 # En un sandbox con proxy, el fetch de Node solo sale por él con esta variable; fuera de él no cambia nada.
@@ -56,3 +59,5 @@ case "$1" in
     wc -l evals/stress/results.csv evals/stress/results.warm-bursts.csv evals/stress/results.calls.jsonl evals/stress/results.warm-bursts.calls.jsonl ;;
   *) echo "trozo desconocido: $1" >&2; exit 2 ;;
 esac
+}
+main "$@"; exit

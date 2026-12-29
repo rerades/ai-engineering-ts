@@ -7,3 +7,4 @@ node_modules/
 # PDF sintéticos del stress test: se regeneran con evals/stress/fixtures/build-pdfs.ts
 estimador-cag/evals/stress/fixtures/out/
 estimador-cag/evals/stress/runs/
+estimador-cag/evals/stress/*.calls.jsonl
