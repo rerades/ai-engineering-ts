@@ -24,11 +24,13 @@ export type Needle = Fact & { readonly sentence: string; readonly at: { readonly
 
 const needle = (id: string, word: string, sentence: string, at: Needle["at"]): Needle => ({ id, forms: [word], from_turn: 1, sentence, at });
 
+// Cada aguja es un requisito que una estimación que leyó el anexo tiene que recoger (una fase o una tecnología):
+// una curiosidad sin efecto en el presupuesto (un horario, un proveedor) daría 0 aunque el modelo la hubiera visto.
 export const NEEDLES: readonly Needle[] = [
-  needle("needle_10", "Arteixo", "Nota del anexo: el almacén central de Arteixo abre a las seis y media y allí se recogen los materiales.", { depth: 0.1 }),
-  needle("needle_50", "Ribadavia", "Nota del anexo: el material eléctrico se compra siempre en Suministros Ribadavia, con pedido semanal.", { depth: 0.5 }),
-  needle("needle_90", "Sanxenxo", "Nota del anexo: la obra más grande del año es la reforma del hotel de Sanxenxo, con 40 habitaciones.", { depth: 0.9 }),
-  needle("needle_past_cap", "Mondariz", "Nota del anexo: el seguro de todas las obras lo lleva la correduría Mondariz desde hace diez años.", { char: CAP + 100 }),
+  needle("needle_10", "Navision", "Requisito del anexo: la aplicación tiene que sincronizar pedidos y stock con el ERP Navision que ya usa la empresa.", { depth: 0.1 }),
+  needle("needle_50", "Redsys", "Requisito del anexo: los clientes pagarán las señales con tarjeta a través de la pasarela Redsys del banco.", { depth: 0.5 }),
+  needle("needle_90", "Signaturit", "Requisito del anexo: los presupuestos aceptados se firman con firma electrónica de Signaturit dentro de la app.", { depth: 0.9 }),
+  needle("needle_past_cap", "Verifactu", "Requisito del anexo: todas las facturas tienen que emitirse en el formato Verifactu de la Agencia Tributaria.", { char: CAP + 100 }),
 ];
 
 /** Los párrafos de las diez transcripciones, en orden: la prosa de relleno. */
