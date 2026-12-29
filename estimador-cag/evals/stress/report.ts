@@ -78,10 +78,39 @@ export function parsePredictions(markdown: string): string[][] {
     .slice(1);
 }
 
-type Call = { role: string; cost_usd: number | null };
+type Call = {
+  role: string;
+  cost_usd: number | null;
+  session_id?: string;
+  turn_index?: number;
+  attempt?: number;
+  latency_ms?: number | null;
+  prompt_tokens?: number | null;
+};
+
+/**
+ * La latencia de la llamada de estimación de cada turno, por (session_id, turn_index): el primer intento y la suma de
+ * todos. Es la latencia limpia: en una sesión la estimación va sola en el cable. La del turno entero no lo es siempre,
+ * porque metadatos y resumen van a la vez y, detrás del proxy del sandbox, el fetch de Node los pone en fila.
+ */
+function estimatorLatency(calls: readonly Call[]) {
+  const byTurn = new Map<string, { first: number | null; tokens: number | null; total: number }>();
+  for (const call of calls) {
+    if (call.role !== "estimator" || !call.session_id || call.latency_ms == null) continue;
+    const key = `${call.session_id}\t${call.turn_index}`;
+    const entry = byTurn.get(key) ?? { first: null, tokens: null, total: 0 };
+    entry.total += call.latency_ms;
+    if (call.attempt === 1) {
+      entry.first = call.latency_ms;
+      entry.tokens = call.prompt_tokens ?? null;
+    }
+    byTurn.set(key, entry);
+  }
+  return (row: CsvRow) => byTurn.get(`${row.session_id}\t${row.turn_index}`);
+}
 
 export function buildReport({
-  rows,
+  rows: allRows,
   calls,
   predictions,
   sessionBudgetUsd,
@@ -92,6 +121,10 @@ export function buildReport({
   /** El presupuesto por sesión: el runner solo vigila el de cada turno, así que este se comprueba aquí, sumando. */
   sessionBudgetUsd?: number;
 }): string {
+  // Las tablas son del baseline (arm none); los brazos de control solo entran en su sección y en el gasto.
+  const isBaseline = (row: CsvRow) => !row.arm || row.arm === "none";
+  const rows = allRows.filter(isBaseline);
+  const controls = allRows.filter((row) => !isBaseline(row));
   const seed = Number(rows[0]?.run_seed ?? 1);
   const median = (sample: readonly number[]) => percentile(sample, 50);
   const p95 = (sample: readonly number[]) => percentile(sample, 95);
@@ -101,6 +134,11 @@ export function buildReport({
   const dryRun = models.some((model) => model?.includes("dry-run"));
   const defaults = parseSettings({ OPENAI_API_KEY: "x" });
   const out: string[] = [];
+  const estimate = estimatorLatency(calls);
+  const estimateMs = (group: readonly CsvRow[]) =>
+    measured(group)
+      .map((row) => estimate(row)?.total)
+      .filter((ms): ms is number => ms !== undefined);
 
   out.push("# Stress test del CAG: dónde rompe", "");
   if (dryRun) out.push("> **DRY-RUN.** Estas cifras salen del proveedor falso de `--dry-run`: prueban la tubería, no dicen nada del CAG.", "");
@@ -124,6 +162,7 @@ export function buildReport({
         "turnos",
         "P50 latencia",
         "P95 latencia",
+        "P50 estimación",
         "coste total USD",
         "pasa latency_budget",
         "pasa cost_budget",
@@ -144,6 +183,7 @@ export function buildReport({
           group.length,
           ci(bootstrapCI(latency, median, { seed })),
           ci(bootstrapCI(latency, p95, { seed })),
+          ci(bootstrapCI(estimateMs(group), median, { seed })),
           usd(nums(group, "cost_usd").reduce((a, b) => a + b, 0)),
           avg(group, "latency_budget"),
           avg(group, "cost_budget"),
@@ -162,15 +202,18 @@ export function buildReport({
     "",
   );
 
-  // Curva 1: latencia vs tokens de entrada.
-  out.push("## Curva 1: latencia vs tokens_in", "");
+  // Curva 1: latencia vs tokens de entrada, de la llamada de estimación (primer intento): la medida limpia.
+  out.push("## Curva 1: latencia de la estimación vs tokens de su prompt", "");
   const timed = measured(sessions)
-    .map((row) => [num(row.tokens_in) ?? 0, num(row.latency_ms) ?? 0] as const)
+    .flatMap((row) => {
+      const call = estimate(row);
+      return call?.first != null && call.tokens != null ? [[call.tokens, call.first] as const] : [];
+    })
     .sort(([a], [b]) => a - b);
   const bins = 8;
   out.push(
     table(
-      ["tramo", "tokens_in", "n", "P50 latencia", "P95 latencia"],
+      ["tramo", "prompt_tokens", "n", "P50 latencia", "P95 latencia"],
       Array.from({ length: Math.min(bins, timed.length) }, (_, b) => {
         const slice = timed.slice(Math.floor((b * timed.length) / bins), Math.floor(((b + 1) * timed.length) / bins));
         const latency = slice.map(([, ms]) => ms);
@@ -178,7 +221,7 @@ export function buildReport({
       }).filter(([, , n]) => n !== 0),
     ),
     "",
-    "Tramos con el mismo número de turnos (cuantiles de tokens_in).",
+    "Tramos con el mismo número de llamadas (cuantiles de prompt_tokens). Primer intento de cada estimación: los reintentos son llamadas aparte.",
     "",
   );
 
@@ -244,6 +287,28 @@ export function buildReport({
     "",
   );
 
+  // Brazo de control: las mismas celdas sin memoria visible (MEMORY_ABLATION=window_only).
+  if (controls.length > 0) {
+    out.push("## Brazo de control: sin memoria visible (window_only)", "");
+    const controlProbes = controls.filter((row) => row.is_probe === "true");
+    const cellsOf = [...groupBy(controlProbes, (row) => `${row.arm}\t${row.scenario}\t${row.n_turns}\t${row.attachment_kb}`)].sort(([a], [b]) =>
+      a.localeCompare(b, "en", { numeric: true }),
+    );
+    out.push(
+      table(
+        ["brazo", "escenario", "N", "adjunto KB", "sondas", "guardado baseline", "guardado control", "usado baseline", "usado control"],
+        cellsOf.map(([key, group]) => {
+          const [arm = "", scenario = "", n = "", kb = ""] = key.split("\t");
+          const twin = probes.filter((row) => row.scenario === scenario && row.n_turns === n && row.attachment_kb === kb);
+          return [arm, scenario, n, kb, group.length, avg(twin, "stored_recall"), avg(group, "stored_recall"), avg(twin, "probe_recall"), avg(group, "probe_recall")];
+        }),
+      ),
+      "",
+      "El control calcula la memoria igual (guardado parecido) pero no se la enseña al modelo: la diferencia en «usado» es lo que aporta la memoria.",
+      "",
+    );
+  }
+
   // Adjuntos.
   out.push("## Adjuntos: tamaño, truncado y agujas", "");
   const firstTurns = sessions.filter((row) => row.turn_index === "1");
@@ -266,21 +331,35 @@ export function buildReport({
   out.push("## Ráfagas: primeros turnos a la vez", "");
   out.push(
     table(
-      ["concurrencia", "n", "P50 latencia", "P95 latencia", "CV latencia", "errores"],
+      ["concurrencia", "n", "P50 latencia turno", "P95 latencia turno", "P50 estimación", "P95 estimación", "CV estimación", "errores"],
       [...groupBy(bursts, (row) => row.burst_concurrency ?? "")]
         .sort(([a], [b]) => Number(a) - Number(b))
         .map(([c, group]) => {
           const latency = nums(measured(group), "latency_ms");
-          return [c, group.length, ci(bootstrapCI(latency, median, { seed })), ci(bootstrapCI(latency, p95, { seed })), fmt(coefficientOfVariation(latency), 2), group.filter((row) => row.http_status !== "200").length];
+          const estimation = estimateMs(group);
+          return [
+            c,
+            group.length,
+            ci(bootstrapCI(latency, median, { seed })),
+            ci(bootstrapCI(latency, p95, { seed })),
+            ci(bootstrapCI(estimation, median, { seed })),
+            ci(bootstrapCI(estimation, p95, { seed })),
+            fmt(coefficientOfVariation(estimation), 2),
+            group.filter((row) => row.http_status !== "200").length,
+          ];
         }),
     ),
+    "",
+    "Cada ráfaga en un proceso nuevo (`campaign.sh bursts-cold`). La estimación es la primera oleada de peticiones a la vez y es la " +
+      "medida limpia. La latencia del turno incluye los metadatos que van detrás, y esos salen en fila: en un proceso que ya ha " +
+      "hecho peticiones, el fetch de Node detrás del proxy del sandbox reutiliza una sola conexión. Fuera de un proxy así no pasa.",
     "",
   );
 
   // Codos.
   out.push("## Codos (ajuste de dos rectas)", "");
   const fits: [string, (readonly [number, number])[]][] = [
-    ["latency_ms vs tokens_in", [...timed]],
+    ["latencia de la estimación vs prompt_tokens", [...timed]],
     [
       "cost_usd por turno vs turn_index",
       base.filter((row) => row.is_probe !== "true" && row.http_status === "200").map((row) => [num(row.turn_index) ?? 0, num(row.cost_usd) ?? 0] as const),
@@ -334,7 +413,7 @@ export function buildReport({
 
   // Conciliación de costes.
   out.push("## Conciliación de costes", "");
-  const csvTotal = nums(rows, "cost_usd").reduce((a, b) => a + b, 0);
+  const csvTotal = nums(allRows, "cost_usd").reduce((a, b) => a + b, 0);
   const jsonlTotal = calls.reduce((total, { cost_usd }) => total + (cost_usd ?? 0), 0);
   const byRole = [...groupBy(calls, ({ role }) => role)].map(([role, group]) => [role, group.length, usd(group.reduce((t, { cost_usd }) => t + (cost_usd ?? 0), 0))] as (string | number)[]);
   out.push(

@@ -27,11 +27,32 @@ case "$1" in
   ablation) MEMORY_ABLATION=window_only node --env-file=.env evals/stress/run.ts $COMMON --seed 201 --repeats 4 \
     --scenarios growing,contradiction-plain --lengths 6,10,20 --attachment-sizes 0 --burst "" \
     --output evals/stress/runs/ablation.csv > evals/stress/runs/ablation.log 2>&1 ;;
+  # Ráfagas, cada una en un proceso nuevo. En un proceso que ya ha hecho peticiones, el fetch de Node detrás del
+  # proxy del sandbox reutiliza una sola conexión y pone en fila las peticiones simultáneas (medido: 6 streams a la
+  # vez tardan 4–6 s en frío y salen cada ~4 s en caliente). Así se mide la app y el proveedor, no ese pool.
+  bursts-cold)
+    for seed in 301 302 303 304; do for c in 1 2 4 8 16; do
+      run "burst-$seed-c$c" "$seed" "" 1 0 "$c"
+    done; done ;;
+  # Las ráfagas de los trozos base-*-a corrieron en un proceso caliente (ver bursts-cold): van aparte, como registro
+  # del artefacto, y results.csv lleva solo las de bursts-cold. La columna 4 es unit; las 3 primeras no llevan comas.
   merge)
     first=$(ls evals/stress/runs/*.csv | head -1)
     head -1 "$first" > evals/stress/results.csv
-    for f in evals/stress/runs/*.csv; do tail -n +2 "$f" >> evals/stress/results.csv; done
-    cat evals/stress/runs/*.calls.jsonl > evals/stress/results.calls.jsonl
-    wc -l evals/stress/results.csv evals/stress/results.calls.jsonl ;;
+    head -1 "$first" > evals/stress/results.warm-bursts.csv
+    for f in evals/stress/runs/*.csv; do
+      case "$f" in
+        */base-*-a.csv)
+          tail -n +2 "$f" | awk -F, '$4 != "burst"' >> evals/stress/results.csv
+          tail -n +2 "$f" | awk -F, '$4 == "burst"' >> evals/stress/results.warm-bursts.csv ;;
+        *) tail -n +2 "$f" >> evals/stress/results.csv ;;
+      esac
+    done
+    # Sus llamadas también van aparte, por session_id (el único UUID de cada fila), para que CSV y JSONL concilien.
+    grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' evals/stress/results.warm-bursts.csv | sort -u > evals/stress/runs/warm-ids.txt
+    cat evals/stress/runs/*.calls.jsonl | grep -v -F -f evals/stress/runs/warm-ids.txt > evals/stress/results.calls.jsonl
+    cat evals/stress/runs/*.calls.jsonl | grep -F -f evals/stress/runs/warm-ids.txt > evals/stress/results.warm-bursts.calls.jsonl
+    wc -l evals/stress/runs/*.csv | tail -1
+    wc -l evals/stress/results.csv evals/stress/results.warm-bursts.csv evals/stress/results.calls.jsonl evals/stress/results.warm-bursts.calls.jsonl ;;
   *) echo "trozo desconocido: $1" >&2; exit 2 ;;
 esac
