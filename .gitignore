@@ -3,3 +3,6 @@ node_modules/
 
 # Estado local de autoharness (no se versiona)
 **/.claude/autoharness/
+
+# PDF sintéticos del stress test: se regeneran con evals/stress/fixtures/build-pdfs.ts
+estimador-cag/evals/stress/fixtures/out/
