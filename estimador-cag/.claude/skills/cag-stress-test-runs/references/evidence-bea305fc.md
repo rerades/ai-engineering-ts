@@ -1,0 +1,1 @@
+AskUserQuestion answer: "Which language should evals/stress/REPORT.md be written in?... ="Spanish (Recommended)"". Runner fix commit: "fix(evals): stress runner exits 1 when every turn failed". Runner output: "NINGÚN turno salió bien: el CSV no mide nada" (added in the fix).

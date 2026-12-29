@@ -30,6 +30,7 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
     sessionMaxTurns: 6,
     maxAttachmentChars: 20_000,
     maxUploadBytes: 10 * 1024 * 1024,
+    memoryAblation: "none",
     criticModel: "gpt-4o-mini",
     bossMaxIterations: 3,
   });

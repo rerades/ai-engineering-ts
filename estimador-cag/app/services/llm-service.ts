@@ -20,7 +20,7 @@ import {
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
 import { type BossTrace, type CacheKind, CriticFeedback, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD, SessionEstimationResult } from "../schemas.ts";
-import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
+import { ConversationSummary, detectAnchors, EMPTY_METADATA, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
 import { type Actor, runBoss } from "./boss.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
@@ -319,10 +319,13 @@ export function createEstimator({
     const description = appendAttachments(transcript, attachments);
     await checkInput(description, moderate, settings.guardrailsLogOnly);
     const { history } = session;
+    // window_only (brazo de control): el modelo no ve la memoria, aunque se siga calculando.
+    const ablated = settings.memoryAblation === "window_only";
+    const metadata = ablated ? EMPTY_METADATA : session.metadata;
     // Con los metadatos de antes del turno: los de este aún no se han extraído.
-    const tier = resolveTier(description, session.metadata, override);
+    const tier = resolveTier(description, metadata, override);
     const render = (feedback: CriticFeedback | null = null) =>
-      renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary, tier.tier, feedback);
+      renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, metadata, ablated ? null : history.summary, tier.tier, feedback);
     const prompt = render();
     const context = {
       tier: tier.tier,
@@ -412,7 +415,7 @@ export function createEstimator({
         if (cache?.hit) {
           ({ result, kind: cached } = cache.hit);
         } else {
-          const chat = history.toChatPrompt(prompt.system, prompt.user);
+          const chat = history.toChatPrompt(prompt.system, prompt.user, settings.memoryAblation !== "window_only");
           result = enforceScope(await finalValue(structuredCall("estimator", chat, started.schema, settings.structuredMaxAttempts, context)));
           await cache?.save(result);
         }
@@ -428,7 +431,7 @@ export function createEstimator({
         log("info", "acb_turn", { ...context, transcript_chars: description.length, max_iterations: settings.bossMaxIterations });
         const actor: Actor = async (feedback) => {
           const prompt = feedback ? started.render(feedback) : started.prompt;
-          const chat = session.history.toChatPrompt(prompt.system, prompt.user);
+          const chat = session.history.toChatPrompt(prompt.system, prompt.user, settings.memoryAblation !== "window_only");
           const actorContext = { ...context, prompt_hash: prompt.hash, acb_role: "actor" };
           const draft = enforceScope(await finalValue(structuredCall("estimator", chat, started.schema, settings.structuredMaxAttempts, actorContext)));
           log("info", "acb_actor_draft", {

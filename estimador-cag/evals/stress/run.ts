@@ -48,6 +48,8 @@ import { shuffle } from "./stats.ts";
 export const ATTACHMENT_SIZES = [0, 5, 20, 50, 100] as const;
 export type AttachmentSize = (typeof ATTACHMENT_SIZES)[number];
 export const BURSTS = [1, 2, 4, 8, 16] as const;
+/** El brazo del run (MEMORY_ABLATION del proceso que estima): none es el baseline, window_only el control sin memoria. */
+const ARM = process.env.MEMORY_ABLATION || "none";
 
 /** Una unidad del plan: una sesión completa (N turnos y la sonda) o una ráfaga de primeros turnos a la vez. */
 export type Unit =
@@ -74,6 +76,7 @@ export type StressOptions = {
 /** Las columnas del CSV, en orden: metadatos del run, los escalares de TurnObserved y una por métrica. */
 export const COLUMNS = [
   "run_seed",
+  "arm",
   "order_index",
   "unit",
   "scenario",
@@ -204,7 +207,7 @@ export async function runStress(options: StressOptions): Promise<StressReport> {
     const { scenario, n, kb, repeat } = unit;
     const sessionId = await createSession();
     const needles = kb !== 0 ? attachmentText(kb).needles : [];
-    const meta: Row = { run_seed: seed, order_index: orderIndex, unit: "session", scenario: scenario.id, n_turns: n, attachment_kb: kb, repeat };
+    const meta: Row = { run_seed: seed, arm: ARM, order_index: orderIndex, unit: "session", scenario: scenario.id, n_turns: n, attachment_kb: kb, repeat };
     let previousCost: number | null = null;
     for (let turnIndex = 1; turnIndex <= n + 1; turnIndex++) {
       const isProbe = turnIndex === n + 1;
@@ -230,7 +233,7 @@ export async function runStress(options: StressOptions): Promise<StressReport> {
   async function runBurst(unit: Extract<Unit, { kind: "burst" }>, orderIndex: number) {
     const scenario = SCENARIOS[0] as Scenario;
     const ids = await Promise.all(Array.from({ length: unit.concurrency }, createSession));
-    const meta: Row = { run_seed: seed, order_index: orderIndex, unit: "burst", scenario: "burst", n_turns: 1, attachment_kb: 0, repeat: unit.repeat, burst_concurrency: unit.concurrency, is_probe: false };
+    const meta: Row = { run_seed: seed, arm: ARM, order_index: orderIndex, unit: "burst", scenario: "burst", n_turns: 1, attachment_kb: 0, repeat: unit.repeat, burst_concurrency: unit.concurrency, is_probe: false };
     const transcript = (k: number) => `${scenario.turns[0]?.transcript}\n\n(Referencia de la reunión: B${seed}-${orderIndex}-${k})`;
     const results = await Promise.all(ids.map((id, k) => sendTurn(id, scenario.form, transcript(k), 0, meta)));
     for (const { row } of results) emit(row);

@@ -187,3 +187,30 @@ test("con el SDK de OpenAI: estado HTTP, rate limit, tokens cacheados, coste y e
   assert.ok(Math.abs(cost_usd - (0.00001 + 0.0002 + 0.0002)) < 1e-12);
   assert.equal(cost_complete, true);
 });
+
+test("MEMORY_ABLATION=window_only: el modelo no ve metadatos, resumen ni anclados; el baseline sí", async () => {
+  const lastEstimatorPrompt = async (ablation: "none" | "window_only") => {
+    let seen = "";
+    const provider = new RespondingProvider((prompt, format) => {
+      if (format === ProjectMetadata) return JSON.stringify({ ...EMPTY_METADATA, project_name: "Nimbus" });
+      if (format === ConversationSummary) return JSON.stringify({ summary: "Resumen Zeta de lo anterior." });
+      seen = JSON.stringify(prompt);
+      return JSON.stringify(FAKE_RESULT);
+    });
+    const settings = parseSettings({ OPENAI_API_KEY: "fake", SESSION_MAX_TURNS: "1", MEMORY_ABLATION: ablation });
+    const app = createApp({ settings, estimator: createEstimator({ settings, provider }) });
+    const id = await createSession(app);
+    await turn(app, id, "Turno 1: hemos firmado el NDA con el cliente para la app de partes de obra");
+    await turn(app, id, "Turno 2: que funcione sin conexión en los sótanos y envíe al volver la señal");
+    await turn(app, id, "Turno 3: los encargados firman el parte en la tablet del jefe de obra");
+    await turn(app, id, "Turno 4: añadid un panel para la oficina con las horas por obra");
+    return seen;
+  };
+  const baseline = await lastEstimatorPrompt("none");
+  const ablated = await lastEstimatorPrompt("window_only");
+  for (const memory of ["Nimbus", "Resumen Zeta", "firmado el NDA"]) {
+    assert.ok(baseline.includes(memory), `el baseline tiene que ver ${memory}`);
+    assert.ok(!ablated.includes(memory), `window_only no puede ver ${memory}`);
+  }
+  assert.ok(ablated.includes("Turno 3"), "la ventana literal sigue entrando");
+});
