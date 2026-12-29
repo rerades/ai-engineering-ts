@@ -1,13 +1,15 @@
 /**
  * REPORT.md a partir del CSV y el JSONL de run.ts: la tabla resumen por escenario × adjunto con P50/P95 e IC 95 %
  * (bootstrap con la semilla del run), las tres curvas como tablas, los codos, las ráfagas, el marcador de
- * PREDICTIONS.md y la conciliación de costes. Los dos párrafos de lectura quedan como TODO: se escriben tras el run real.
+ * PREDICTIONS.md y la conciliación de costes. La lectura (marcador de predicciones y los dos párrafos) la escribe una
+ * persona tras el run en READING.md, que se copia al final: así regenerar las tablas no la borra.
  *
  *   node evals/stress/report.ts --input evals/stress/results.csv --output evals/stress/REPORT.md
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { gunzipSync } from "node:zlib";
 
 import { parseSettings } from "../../app/config.ts";
 import { jsonlPath } from "./run.ts";
@@ -58,6 +60,12 @@ const groupBy = <T>(items: readonly T[], key: (item: T) => string) => {
   for (const item of items) groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
   return groups;
 };
+
+/**
+ * Las sondas que respondieron. Una sonda que falla (502: el esquema no cuadró tras todos los intentos) es un fallo
+ * duro y se cuenta aparte; meterla como recall 0 mezclaría fallar duro con degradar en silencio.
+ */
+const answeredProbe = (row: CsvRow) => row.is_probe === "true" && row.http_status === "200";
 
 /** Las filas que miden al modelo: respondieron y no salieron de una caché. */
 const measured = (rows: readonly CsvRow[]) => rows.filter((row) => row.http_status === "200" && row.cache_hit_kind === "none");
@@ -113,11 +121,14 @@ export function buildReport({
   rows: allRows,
   calls,
   predictions,
+  reading = null,
   sessionBudgetUsd,
 }: {
   rows: CsvRow[];
   calls: Call[];
   predictions: string | null;
+  /** READING.md: el marcador de las predicciones y los dos párrafos de lectura, escritos tras el run. */
+  reading?: string | null;
   /** El presupuesto por sesión: el runner solo vigila el de cada turno, así que este se comprueba aquí, sumando. */
   sessionBudgetUsd?: number;
 }): string {
@@ -160,6 +171,7 @@ export function buildReport({
         "escenario",
         "adjunto KB",
         "turnos",
+        "fallos duros",
         "P50 latencia",
         "P95 latencia",
         "P50 estimación",
@@ -176,11 +188,12 @@ export function buildReport({
         const [scenario, kb] = key.split("\t");
         const latency = nums(measured(group), "latency_ms");
         const first = group.filter((row) => row.turn_index === "1");
-        const probes = group.filter((row) => row.is_probe === "true");
+        const probes = group.filter(answeredProbe);
         return [
           scenario ?? "",
           kb ?? "",
           group.length,
+          group.filter((row) => row.http_status !== "200").length,
           ci(bootstrapCI(latency, median, { seed })),
           ci(bootstrapCI(latency, p95, { seed })),
           ci(bootstrapCI(estimateMs(group), median, { seed })),
@@ -198,7 +211,8 @@ export function buildReport({
     "",
     "Hit rates sobre los primeros turnos (los únicos que consultan las cachés). Recall sobre la fila de la sonda: guardado = el hecho está en " +
       "summary, anclas o metadatos (MemoryDriftMetric); fuera de ventana = lo mismo, solo con los hechos de turnos que ya salieron de la ventana; " +
-      "usado = el hecho aparece en la respuesta a la sonda (probe_recall).",
+      "usado = el hecho aparece en la respuesta a la sonda (probe_recall). " +
+      "Solo sondas que respondieron: las que fallaron son fallos duros y van en su columna.",
     "",
   );
 
@@ -269,7 +283,7 @@ export function buildReport({
 
   // Curva 3: recall vs N.
   out.push("## Curva 3: recall vs N (MemoryDriftMetric y sonda)", "");
-  const probes = base.filter((row) => row.is_probe === "true");
+  const probes = base.filter(answeredProbe);
   const lengths = [...new Set(nums(probes, "n_turns"))].sort((a, b) => a - b);
   out.push(
     table(
@@ -290,7 +304,7 @@ export function buildReport({
   // Brazo de control: las mismas celdas sin memoria visible (MEMORY_ABLATION=window_only).
   if (controls.length > 0) {
     out.push("## Brazo de control: sin memoria visible (window_only)", "");
-    const controlProbes = controls.filter((row) => row.is_probe === "true");
+    const controlProbes = controls.filter(answeredProbe);
     const cellsOf = [...groupBy(controlProbes, (row) => `${row.arm}\t${row.scenario}\t${row.n_turns}\t${row.attachment_kb}`)].sort(([a], [b]) =>
       a.localeCompare(b, "en", { numeric: true }),
     );
@@ -404,10 +418,12 @@ export function buildReport({
   out.push(
     predicted.length
       ? table(
-          ["id", "predicción", "observado", "¿acierta?"],
-          predicted.map(([id = "", prediction = ""]) => [id, prediction, "TODO", "TODO"]),
+          ["id", "predicción (escrita antes del run, sin cambiar)"],
+          predicted.map(([id = "", prediction = ""]) => [id, prediction]),
         )
       : "Sin PREDICTIONS.md (o sin filas en su tabla): escribe las predicciones antes del run real.",
+    "",
+    "Lo observado y el veredicto de cada una están en el marcador de la lectura, al final.",
     "",
   );
 
@@ -422,7 +438,7 @@ export function buildReport({
       [
         ["suma de cost_usd del CSV (por turno)", usd(csvTotal)],
         ["suma de cost_usd del JSONL (por llamada)", usd(jsonlTotal)],
-        ["total del panel del proveedor", "TODO (rellenar tras el run)"],
+        ["total del panel del proveedor", "ver la lectura"],
       ],
     ),
     "",
@@ -465,8 +481,11 @@ export function buildReport({
     "",
   );
 
-  out.push("## Dónde empieza a romperse mi CAG y por qué", "", "TODO: primer párrafo de lectura, escrito tras el run real, con al menos una cifra concreta.", "");
-  out.push("TODO: segundo párrafo de lectura: qué dimensión domina (latencia, coste o memoria) y qué caso límite justifica pasar a RAG.", "");
+  out.push(
+    reading?.trim() ||
+      "## Dónde empieza a romperse mi CAG y por qué\n\nTODO: escribe READING.md (marcador de predicciones y los dos párrafos de lectura) tras el run real.",
+    "",
+  );
   return out.join("\n");
 }
 
@@ -476,15 +495,19 @@ if (import.meta.main) {
       input: { type: "string", default: "evals/stress/results.csv" },
       output: { type: "string", default: "evals/stress/REPORT.md" },
       predictions: { type: "string", default: "evals/stress/PREDICTIONS.md" },
+      reading: { type: "string", default: "evals/stress/READING.md" },
       "session-budget-usd": { type: "string" },
     },
   });
   const rows = parseCsv(readFileSync(values.input, "utf8"));
-  const calls = readFileSync(jsonlPath(values.input), "utf8")
+  // En el repo el JSONL va comprimido (results.calls.jsonl.gz, ~10× menos); el sin comprimir, si está, manda.
+  const jsonl = jsonlPath(values.input);
+  const calls = (existsSync(jsonl) ? readFileSync(jsonl, "utf8") : gunzipSync(readFileSync(`${jsonl}.gz`)).toString("utf8"))
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Call);
   const predictions = existsSync(values.predictions) ? readFileSync(values.predictions, "utf8") : null;
-  writeFileSync(values.output, buildReport({ rows, calls, predictions, sessionBudgetUsd: values["session-budget-usd"] === undefined ? undefined : Number(values["session-budget-usd"]) }));
+  const reading = existsSync(values.reading) ? readFileSync(values.reading, "utf8") : null;
+  writeFileSync(values.output, buildReport({ rows, calls, predictions, reading, sessionBudgetUsd: values["session-budget-usd"] === undefined ? undefined : Number(values["session-budget-usd"]) }));
   process.stderr.write(`${values.output}: ${rows.length} filas, ${calls.length} llamadas\n`);
 }

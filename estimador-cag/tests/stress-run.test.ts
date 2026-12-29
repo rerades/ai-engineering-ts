@@ -60,8 +60,11 @@ test("un dry-run deja una fila por turno con todo turn_observed, un JSONL con ca
   for (const section of ["Resumen por escenario y adjunto", "Curva 1", "Curva 2", "Curva 3", "Ráfagas", "Codos", "Cuántas repeticiones", "Conciliación de costes"]) {
     assert.ok(markdown.includes(`## ${section}`), section);
   }
-  assert.match(markdown, /\| P1 \| el coste se duplica \| TODO \| TODO \|/);
-  assert.equal((markdown.match(/^TODO:/gm) ?? []).length, 2, "los dos párrafos de lectura quedan por escribir");
+  assert.match(markdown, /\| P1 \| el coste se duplica \|/);
+  assert.match(markdown, /^TODO: escribe READING\.md/m, "sin READING.md, la lectura queda por escribir");
+  const withReading = buildReport({ rows, calls: report.calls, predictions: null, reading: "## Lectura\n\nEl CAG rompe en el turno 12.\n" });
+  assert.match(withReading, /## Lectura\n\nEl CAG rompe en el turno 12\./, "READING.md entra tal cual al final");
+  assert.doesNotMatch(withReading, /TODO: escribe READING/);
   const summaryRows = markdown.split("## Resumen por escenario y adjunto")[1]?.split("\n\n")[1]?.split("\n").length;
   assert.equal(summaryRows, 2 + 4, "cabecera, separador y una fila por escenario × adjunto");
 });
