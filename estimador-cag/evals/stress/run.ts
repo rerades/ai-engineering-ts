@@ -407,4 +407,11 @@ if (import.meta.main) {
     process.stderr.write(`ABORTADO: ${report.aborted}\n`);
     process.exitCode = 2;
   }
+  // Un run en el que todo falla (sin red, sin clave) no mide el CAG: sale con error en vez de dejar un CSV de fallos.
+  const failed = report.rows.filter(({ error }) => error).length;
+  if (failed > 0) process.stderr.write(`${failed} filas con error; la primera: ${report.rows.find(({ error }) => error)?.error}\n`);
+  if (failed === report.rows.length) {
+    process.stderr.write("NINGÚN turno salió bien: el CSV no mide nada\n");
+    process.exitCode = 1;
+  }
 }
