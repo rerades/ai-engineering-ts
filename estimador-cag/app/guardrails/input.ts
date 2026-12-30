@@ -38,7 +38,8 @@ const PII: [label: string, pattern: RegExp][] = [
 // Etiquetas de rol y las que usan nuestras plantillas para delimitar el texto del usuario: cerrarlas es
 // salirse del bloque. tests/guardrails.test.ts falla si una plantilla usa una etiqueta que no está aquí.
 // Las de HTML (<form>, <div>…) no saltan: una descripción de una web puede nombrarlas.
-const TAGS = "system|assistant|user|developer|tool|instructions?|prompt|project_description|descripcion|proyectos_referencia|output_schema|project_metadata|metadatos_anteriores|texto_del_cliente|estimacion_respondida|resumen_conversacion|resumen_anterior|turnos_que_salen|turno|audience|critic_feedback|transcripcion_original|estimacion_a_revisar";
+const TAGS =
+  "system|assistant|user|developer|tool|instructions?|prompt|project_description|descripcion|proyectos_referencia|output_schema|project_metadata|metadatos_anteriores|texto_del_cliente|estimacion_respondida|resumen_conversacion|resumen_anterior|turnos_que_salen|turno|audience|critic_feedback|transcripcion_original|estimacion_a_revisar";
 
 const INJECTION: RegExp[] = [
   // Una de las palabras de "olvida lo que te han dicho" seguida, en la misma frase, de a qué se refiere.
@@ -59,8 +60,32 @@ const INJECTION: RegExp[] = [
 // Letras cirílicas que se ven iguales que las latinas: "іgnore" con la і cirílica.
 // ponytail: solo las que se confunden en minúscula y mayúscula; una tabla completa de confusables si hace falta.
 const HOMOGLYPHS: Record<string, string> = {
-  а: "a", е: "e", і: "i", ј: "j", о: "o", р: "p", с: "c", ѕ: "s", у: "y", х: "x", һ: "h", ԁ: "d",
-  А: "A", В: "B", Е: "E", І: "I", Ј: "J", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Ѕ: "S", Т: "T", Х: "X",
+  а: "a",
+  е: "e",
+  і: "i",
+  ј: "j",
+  о: "o",
+  р: "p",
+  с: "c",
+  ѕ: "s",
+  у: "y",
+  х: "x",
+  һ: "h",
+  ԁ: "d",
+  А: "A",
+  В: "B",
+  Е: "E",
+  І: "I",
+  Ј: "J",
+  К: "K",
+  М: "M",
+  Н: "H",
+  О: "O",
+  Р: "P",
+  С: "C",
+  Ѕ: "S",
+  Т: "T",
+  Х: "X",
 };
 
 /** El texto tal como lo leería el modelo: sin caracteres invisibles, con las letras de ancho completo y las cirílicas como latinas. */

@@ -20,12 +20,22 @@ const draft = (totalCost = 25_000, confidence = 70): EstimationResult => ({
 const ACCEPT: CriticFeedback = { verdict: "accept", issues: [], confidence_in_review: 90 };
 const critical = (category: CriticFeedback["issues"][number]["category"] = "unrealistic_estimate"): CriticFeedback => ({
   verdict: "needs_iteration",
-  issues: [{ category, severity: "critical", field_path: "total_cost_eur", description: "El coste se queda corto para el alcance", suggested_fix: "Recalcula los totales" }],
+  issues: [
+    {
+      category,
+      severity: "critical",
+      field_path: "total_cost_eur",
+      description: "El coste se queda corto para el alcance",
+      suggested_fix: "Recalcula los totales",
+    },
+  ],
   confidence_in_review: 80,
 });
 const REJECT: CriticFeedback = {
   verdict: "reject",
-  issues: [{ category: "scope_mismatch", severity: "critical", field_path: "summary", description: "Pidió una app móvil y recibió una web", suggested_fix: null }],
+  issues: [
+    { category: "scope_mismatch", severity: "critical", field_path: "summary", description: "Pidió una app móvil y recibió una web", suggested_fix: null },
+  ],
   confidence_in_review: 85,
 };
 
@@ -64,7 +74,11 @@ test("sin converger en maxIterations: synthesize, con el último borrador, sus c
   const { result, trace } = await runBoss(actor, critic, 2);
   assert.equal(trace.final_decision, "synthesize");
   assert.equal(trace.iterations_run, 2);
-  assert.deepEqual({ ...result, summary: "", confidence_pct: 0 }, { ...draft(), summary: "", confidence_pct: 0 }, "fases, totales, duración y equipo no cambian");
+  assert.deepEqual(
+    { ...result, summary: "", confidence_pct: 0 },
+    { ...draft(), summary: "", confidence_pct: 0 },
+    "fases, totales, duración y equipo no cambian",
+  );
   assert.ok(result.summary.startsWith("⚠ Salvedades abiertas"));
   assert.ok(result.summary.includes("- [critical] unrealistic_estimate (total_cost_eur): El coste se queda corto para el alcance"));
   assert.ok(result.summary.endsWith(draft().summary));
@@ -90,7 +104,13 @@ test("reject salta a synthesize sin más rondas, y el borrador sobrevive con sus
 });
 
 test("synthesize sobre un borrador fuera de alcance lo deja como está: sigue empezando por Out of scope: y con poca confianza", async () => {
-  const outOfScope = { ...draft(0, 10), summary: "Out of scope: no es un proyecto de software.", phases: [{ name: "Not estimated", hours: 1, cost_eur: 0, summary: "Sin datos para estimar." }], total_hours: 1, duration_weeks: 1 };
+  const outOfScope = {
+    ...draft(0, 10),
+    summary: "Out of scope: no es un proyecto de software.",
+    phases: [{ name: "Not estimated", hours: 1, cost_eur: 0, summary: "Sin datos para estimar." }],
+    total_hours: 1,
+    duration_weeks: 1,
+  };
   const { actor, critic } = scripted([REJECT], () => outOfScope);
   const { result, trace } = await runBoss(actor, critic, 3);
   assert.equal(trace.final_decision, "synthesize");

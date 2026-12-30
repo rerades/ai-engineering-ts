@@ -58,7 +58,12 @@ async function* attemptOnce(provider: Provider, prompt: ChatPrompt, schema: z.Zo
   throw new Error("El proveedor cerró el streaming sin el Completion final");
 }
 
-export async function* streamStructured<T>(provider: Provider, prompt: ChatPrompt, schema: z.ZodType<T>, maxAttempts: number): AsyncGenerator<StructuredEvent<T>> {
+export async function* streamStructured<T>(
+  provider: Provider,
+  prompt: ChatPrompt,
+  schema: z.ZodType<T>,
+  maxAttempts: number,
+): AsyncGenerator<StructuredEvent<T>> {
   let messages = prompt.messages;
   for (let attempt = 1; ; attempt++) {
     const completion = yield* attemptOnce(provider, { system: prompt.system, messages }, schema);
@@ -75,7 +80,10 @@ export async function* streamStructured<T>(provider: Provider, prompt: ChatPromp
     messages = [
       ...messages,
       { role: "assistant", content: completion.text || "(sin respuesta)" }, // Anthropic rechaza un assistant vacío
-      { role: "user", content: `Tu respuesta no cumple el esquema:\n${errors.map((error) => `- ${error}`).join("\n")}\nDevuelve el objeto JSON completo, corregido.` },
+      {
+        role: "user",
+        content: `Tu respuesta no cumple el esquema:\n${errors.map((error) => `- ${error}`).join("\n")}\nDevuelve el objeto JSON completo, corregido.`,
+      },
     ];
   }
 }

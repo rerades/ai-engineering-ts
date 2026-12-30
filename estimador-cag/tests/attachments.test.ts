@@ -25,8 +25,5 @@ test("otra extensión es UnsupportedAttachmentError; un fichero roto, Attachment
 
 test("appendAttachments pone cada adjunto detrás de la transcripción, con su nombre", () => {
   assert.equal(appendAttachments("Hola", []), "Hola");
-  assert.equal(
-    appendAttachments("Hola", [{ filename: "a.pdf", text: "uno" }]),
-    "Hola\n\n--- attachment: a.pdf ---\nuno\n--- end attachment ---",
-  );
+  assert.equal(appendAttachments("Hola", [{ filename: "a.pdf", text: "uno" }]), "Hola\n\n--- attachment: a.pdf ---\nuno\n--- end attachment ---");
 });

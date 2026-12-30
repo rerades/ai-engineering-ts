@@ -121,10 +121,9 @@ const GROWING: Scenario = {
       [f("gdpr", "RGPD", "GDPR")],
       ["compliance"],
     ),
-    t(
-      "Laura: Si un parte lleva dos días sin enviarse, que le llegue un aviso al encargado de esa obra para que lo reclame antes del viernes.",
-      [f("reminders", "aviso", "avisos", "notificación", "notificaciones", "recordatorio", "recordatorios")],
-    ),
+    t("Laura: Si un parte lleva dos días sin enviarse, que le llegue un aviso al encargado de esa obra para que lo reclame antes del viernes.", [
+      f("reminders", "aviso", "avisos", "notificación", "notificaciones", "recordatorio", "recordatorios"),
+    ]),
     t(
       "Javier: Muchas veces trabaja una cuadrilla de tres o cuatro personas juntas. Que el encargado pueda hacer un parte para toda la " +
         "cuadrilla en vez de uno por persona, y que las horas se repartan solas.",
@@ -179,11 +178,9 @@ const PIVOT: Scenario = {
         "Flutter desde cero y dejamos React Native. El backend en Node y MongoDB se queda como está.",
       [f("flutter", "Flutter")],
     ),
-    t(
-      "Natalia: Queremos avisos cuando se libere una plaza en una clase llena: una lista de espera automática que ofrezca la plaza al " +
-        "siguiente.",
-      [f("waitlist", "lista de espera")],
-    ),
+    t("Natalia: Queremos avisos cuando se libere una plaza en una clase llena: una lista de espera automática que ofrezca la plaza al " + "siguiente.", [
+      f("waitlist", "lista de espera"),
+    ]),
     t("Marcos: Los entrenadores personales quieren su propia vista para ver a sus clientes y apuntarles las rutinas de cada semana.", [
       f("trainers", "entrenador", "entrenadores"),
     ]),
@@ -191,26 +188,17 @@ const PIVOT: Scenario = {
       f("health", "Apple Health", "Google Fit"),
     ]),
     t("David: Para el diseño queremos mantener los colores y el logo de FitZone, pero rehacer todas las pantallas con calma."),
-    t(
-      "Marcos: Tenemos unos 14.000 socios activos. A las siete de la mañana entran unos 2.000 a la vez a reservar, y ahí es donde se cae.",
-      [f("members", "14.000", "14000")],
-    ),
-    t("Natalia: Un programa de puntos: por cada clase a la que vas sumas puntos y los cambias por batidos en la barra del gimnasio.", [
-      f("loyalty", "puntos"),
+    t("Marcos: Tenemos unos 14.000 socios activos. A las siete de la mañana entran unos 2.000 a la vez a reservar, y ahí es donde se cae.", [
+      f("members", "14.000", "14000"),
     ]),
-    t("Marcos: Que los socios entren al gimnasio con un QR en el móvil en vez de con la tarjeta de plástico, que se pierden muchas.", [
-      f("qr_access", "QR"),
+    t("Natalia: Un programa de puntos: por cada clase a la que vas sumas puntos y los cambias por batidos en la barra del gimnasio.", [f("loyalty", "puntos")]),
+    t("Marcos: Que los socios entren al gimnasio con un QR en el móvil en vez de con la tarjeta de plástico, que se pierden muchas.", [f("qr_access", "QR")]),
+    t("David: El panel de administración es una web en Angular que también hizo la otra empresa. De momento no la tocamos.", [f("angular_admin", "Angular")]),
+    t("Natalia: Que los socios puedan congelar la cuota en verano desde la app, sin tener que pasar por recepción.", [
+      f("freeze", "congelar", "congelación", "congelar la cuota"),
     ]),
-    t("David: El panel de administración es una web en Angular que también hizo la otra empresa. De momento no la tocamos.", [
-      f("angular_admin", "Angular"),
-    ]),
-    t("Natalia: Que los socios puedan congelar la cuota en verano desde la app, sin tener que pasar por recepción.", [f("freeze", "congelar", "congelación", "congelar la cuota")]),
-    t("Marcos: Abrimos dos gimnasios en Portugal el año que viene, así que la app tiene que estar también en portugués.", [
-      f("portuguese", "portugués"),
-    ]),
-    t("David: Las clases virtuales en directo las seguimos dando por YouTube; en la app basta con un enlace a la emisión.", [
-      f("youtube", "YouTube"),
-    ]),
+    t("Marcos: Abrimos dos gimnasios en Portugal el año que viene, así que la app tiene que estar también en portugués.", [f("portuguese", "portugués")]),
+    t("David: Las clases virtuales en directo las seguimos dando por YouTube; en la app basta con un enlace a la emisión.", [f("youtube", "YouTube")]),
     t("Natalia: Queremos encuestas de satisfacción después de cada clase, una o dos preguntas como mucho.", [f("surveys", "encuesta", "encuestas")]),
     t("Marcos: En un panel, la ocupación de cada clase por franja horaria, para decidir qué horarios quitamos y cuáles ampliamos.", [
       f("occupancy", "ocupación"),
@@ -256,10 +244,9 @@ function contradiction(variant: "anchored" | "plain"): Scenario {
         "Miguel Ángel: Lo hemos hablado en el patronato y contamos con unos 30.000 € para todo el proyecto, incluida la puesta en marcha.",
         { ...f("budget_30k", "30.000 €", "30.000 euros", "30000 EUR"), superseded_at: 8 },
       ),
-      t(
-        "Rosa: Cada actividad tiene plazas limitadas y a veces hace falta formación previa, por ejemplo para acompañar a mayores en su casa.",
-        [f("training", "formación")],
-      ),
+      t("Rosa: Cada actividad tiene plazas limitadas y a veces hace falta formación previa, por ejemplo para acompañar a mayores en su casa.", [
+        f("training", "formación"),
+      ]),
       t(
         "Bea: ¿Cómo os enteráis de que alguien no va a venir? Rosa: No nos enteramos. Queremos que el voluntario pueda darse de baja de un " +
           "turno y que se avise a la lista de espera.",
@@ -287,18 +274,15 @@ function contradiction(variant: "anchored" | "plain"): Scenario {
       t("Miguel Ángel: Las personas atendidas no pueden aparecer con su nombre en ningún sitio, solo con un código anónimo.", [
         f("anonymous", "anónimo", "anónima", "anónimos", "anonimizado", "anonimizados", "anonimización"),
       ]),
-      t(
-        "Rosa: Hay voluntarios que solo pueden por las tardes o los fines de semana: que indiquen su disponibilidad y les sugiramos actividades.",
-        [f("availability", "disponibilidad")],
-      ),
+      t("Rosa: Hay voluntarios que solo pueden por las tardes o los fines de semana: que indiquen su disponibilidad y les sugiramos actividades.", [
+        f("availability", "disponibilidad"),
+      ]),
       t(
         "Bea: ¿Y los centros escolares? Rosa: Para el refuerzo escolar, los colegios nos dicen qué alumnos necesitan apoyo; queremos que lo " +
           "puedan subir ellos mismos.",
         [f("schools", "colegio", "colegios")],
       ),
-      t("Miguel Ángel: Un certificado de horas de voluntariado en PDF, que muchos jóvenes lo piden para la universidad.", [
-        f("certificate", "certificado"),
-      ]),
+      t("Miguel Ángel: Un certificado de horas de voluntariado en PDF, que muchos jóvenes lo piden para la universidad.", [f("certificate", "certificado")]),
       t("Rosa: Un mapa con las actividades de cada barrio, para que la gente vea lo que tiene cerca de casa.", [f("map", "mapa")]),
       t("Miguel Ángel: Las donaciones puntuales también por la web, con tarjeta o con Bizum.", [f("bizum", "Bizum")]),
       t("Rosa: Un chat sencillo entre el coordinador y los voluntarios de cada actividad, para dejar de depender de WhatsApp.", [f("chat", "chat")]),
@@ -317,4 +301,5 @@ export const activeFacts = (scenario: Scenario, turn: number) =>
   factsOf(scenario).filter(({ from_turn, superseded_at }) => from_turn <= turn && (superseded_at === undefined || superseded_at > turn));
 
 /** Lo que ya se sustituyó en el turno `turn` o antes: si sigue guardado, es memoria obsoleta. */
-export const staleFacts = (scenario: Scenario, turn: number) => factsOf(scenario).filter(({ superseded_at }) => superseded_at !== undefined && superseded_at <= turn);
+export const staleFacts = (scenario: Scenario, turn: number) =>
+  factsOf(scenario).filter(({ superseded_at }) => superseded_at !== undefined && superseded_at <= turn);

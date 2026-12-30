@@ -32,12 +32,17 @@ test("v4 sin metadatos: el bloque <project_metadata> está vacío", () => {
 });
 
 test("v4 con metadatos: una línea por hecho conocido, y solo los conocidos", () => {
-  assert.deepEqual(block(renderEstimationPrompt(BASE, "v4", METADATA).system)?.trim().split("\n"), [
-    "- Nombre del proyecto: Proyecto Faro",
-    "- Tamaño del equipo supuesto: 3 personas",
-    "- Tecnologías mencionadas: React Native, Firebase",
-    "- Alcance acordado: Reservas de amarres con pago online",
-  ]);
+  assert.deepEqual(
+    block(renderEstimationPrompt(BASE, "v4", METADATA).system)
+      ?.trim()
+      .split("\n"),
+    [
+      "- Nombre del proyecto: Proyecto Faro",
+      "- Tamaño del equipo supuesto: 3 personas",
+      "- Tecnologías mencionadas: React Native, Firebase",
+      "- Alcance acordado: Reservas de amarres con pago online",
+    ],
+  );
   const partial = renderEstimationPrompt(BASE, "v4", { ...EMPTY_METADATA, project_name: "Proyecto Faro" }).system;
   assert.equal(block(partial), "- Nombre del proyecto: Proyecto Faro\n");
 });
@@ -50,7 +55,13 @@ test("el prompt del extractor lleva los hechos anteriores, el texto del cliente 
   const empty = renderMetadataExtractionPrompt({ previous: EMPTY_METADATA, transcript: BASE.description, result: FAKE_RESULT });
   assert.match(empty.user, /<metadatos_anteriores>\n<\/metadatos_anteriores>/);
   const { system, user } = renderMetadataExtractionPrompt({ previous: METADATA, transcript: BASE.description, result: FAKE_RESULT });
-  for (const text of ["project_name: Proyecto Faro", "mentioned_technologies: React Native, Firebase", BASE.description, FAKE_RESULT.summary, FAKE_RESULT.team]) {
+  for (const text of [
+    "project_name: Proyecto Faro",
+    "mentioned_technologies: React Native, Firebase",
+    BASE.description,
+    FAKE_RESULT.summary,
+    FAKE_RESULT.team,
+  ]) {
     assert.ok(user.includes(text), text);
   }
   for (const text of [system, user]) assert.doesNotMatch(text, /\{\{|\{%|%\}|\}\}/);

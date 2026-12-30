@@ -22,5 +22,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: estimador-cag/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test

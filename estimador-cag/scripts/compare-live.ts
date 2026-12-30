@@ -14,8 +14,7 @@ const [pythonUrl, tsUrl, fixture] = process.argv.slice(2);
 if (!pythonUrl || !tsUrl || !fixture) throw new Error("Uso: node scripts/compare-live.ts <url-python> <url-ts> <transcripción.md>");
 
 const transcription = await readFile(fixture, "utf8");
-const shape = (body: Record<string, unknown>) =>
-  Object.fromEntries(Object.entries(body).map(([key, value]) => [key, value === null ? "null" : typeof value]));
+const shape = (body: Record<string, unknown>) => Object.fromEntries(Object.entries(body).map(([key, value]) => [key, value === null ? "null" : typeof value]));
 
 async function estimate(baseUrl: string): Promise<Record<string, unknown>> {
   const response = await fetch(`${baseUrl}/api/v1/estimate`, {
@@ -28,7 +27,10 @@ async function estimate(baseUrl: string): Promise<Record<string, unknown>> {
 }
 
 const results: Record<string, { first: Record<string, unknown>; second: Record<string, unknown> }> = {};
-for (const [name, url] of [["python", pythonUrl], ["ts", tsUrl]] as const) {
+for (const [name, url] of [
+  ["python", pythonUrl],
+  ["ts", tsUrl],
+] as const) {
   const first = await estimate(url);
   const second = await estimate(url);
   assert.equal(first.cached, false, `${name}: la primera llamada no debe venir de la caché`);

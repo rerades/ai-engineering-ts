@@ -52,7 +52,15 @@ test("twoSegmentFit encuentra el codo de dos rectas y mejora el error de una sol
   close(fit.right.slope, 5);
   close(fit.sse, 0);
   assert.ok(fit.singleSse > 100);
-  assert.equal(twoSegmentFit([[1, 1], [2, 2], [3, 3]]), null, "con tres x no caben dos tramos de dos");
+  assert.equal(
+    twoSegmentFit([
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ]),
+    null,
+    "con tres x no caben dos tramos de dos",
+  );
 });
 
 test("shuffle: con la misma semilla, la misma permutación de los mismos elementos", () => {
@@ -60,5 +68,8 @@ test("shuffle: con la misma semilla, la misma permutación de los mismos element
   const a = shuffle(items, 42);
   assert.deepEqual(shuffle(items, 42), a);
   assert.notDeepEqual(a, items);
-  assert.deepEqual([...a].sort((x, y) => x - y), items);
+  assert.deepEqual(
+    [...a].sort((x, y) => x - y),
+    items,
+  );
 });

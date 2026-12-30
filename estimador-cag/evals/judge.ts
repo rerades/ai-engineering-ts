@@ -31,7 +31,12 @@ export function llmJudge(provider: Provider): Judge {
     if (golden.expected_out_of_scope) return { name: NAME, score: 1, passed: true, details: "skipped — case is out-of-scope by design" };
     const prompt = renderJudgePrompt({ ...golden, result });
     try {
-      for await (const event of streamStructured(provider, { system: prompt.system, messages: [{ role: "user", content: prompt.user }] }, JudgeVerdict, JUDGE_MAX_ATTEMPTS)) {
+      for await (const event of streamStructured(
+        provider,
+        { system: prompt.system, messages: [{ role: "user", content: prompt.user }] },
+        JudgeVerdict,
+        JUDGE_MAX_ATTEMPTS,
+      )) {
         if (event.kind !== "result") continue;
         const { score, reasoning } = event.value;
         return { name: NAME, score: score / 10, passed: score >= JUDGE_PASS_SCORE, details: `${score}/10: ${reasoning}` };

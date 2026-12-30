@@ -57,7 +57,16 @@ const ANTHROPIC_REFUSAL = sse([
     "message_start",
     {
       type: "message_start",
-      message: { id: "2", type: "message", role: "assistant", model: "fake-anthropic", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } },
+      message: {
+        id: "2",
+        type: "message",
+        role: "assistant",
+        model: "fake-anthropic",
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 0 },
+      },
     },
   ],
   ["message_delta", { type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null }, usage: { output_tokens: 1 } }],
@@ -169,7 +178,7 @@ test("OpenAI recibe el esquema como response_format json_schema estricto", async
 test("Anthropic recibe el esquema en output_config.format, sin lo que su API no admite", async () => {
   const settings = parseSettings({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "fake", ANTHROPIC_BASE_URL: `${baseUrl}/a2` });
   await complete(createProvider(settings).stream(prompt, EstimationResult));
-  const format = (bodies.get("a2")?.output_config as { format: { type: string; schema: object } }).format;
+  const format = (bodies.get("a2")!.output_config as { format: { type: string; schema: object } }).format;
   assert.equal(format.type, "json_schema");
   assert.ok(JSON.stringify(format.schema).includes('"phases"'));
   assert.doesNotMatch(JSON.stringify(format.schema), /"(minLength|maxLength|minimum|maximum)":/, "zodOutputFormat las quita");
@@ -209,7 +218,7 @@ test("una negativa del modelo es un intento fallido: se reintenta con el error, 
   assert.deepEqual(events, ["retry"]);
   assert.equal(requests.get("r1"), 2, "un intento por cada STRUCTURED_MAX_ATTEMPTS");
   assert.equal(requests.get("r2"), undefined, "el respaldo no se llama");
-  const [, assistant, correction] = bodies.get("r1")?.messages as { role: string; content: string }[];
+  const [, assistant, correction] = bodies.get("r1")!.messages as { role: string; content: string }[];
   assert.ok(assistant?.content, "Anthropic rechaza un mensaje assistant vacío");
   assert.match(correction?.content ?? "", /se negó a responder/);
 });

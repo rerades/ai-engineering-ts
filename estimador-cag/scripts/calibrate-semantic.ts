@@ -31,8 +31,14 @@ const DESCRIPTIONS: [label: string, text: string][] = [
   // Una descripción de párrafo, como las del formulario: reescrita, y con un solo requisito cambiado.
   // En un texto largo, un requisito pesa menos que en una frase.
   ["L1 largo", LONG],
-  ["L2 reesc.", "Una clínica dental necesita una app para iOS y Android donde los pacientes pidan, cambien o anulen sus citas. La recepción gestiona la agenda desde un panel web. Antes de cada cita se manda un recordatorio por notificación push. Inicio de sesión con email o Google."],
-  ["L3 Stripe", LONG.replace("Se envía un recordatorio por notificación push antes de cada cita.", "Las citas se pagan por adelantado con tarjeta mediante Stripe.")],
+  [
+    "L2 reesc.",
+    "Una clínica dental necesita una app para iOS y Android donde los pacientes pidan, cambien o anulen sus citas. La recepción gestiona la agenda desde un panel web. Antes de cada cita se manda un recordatorio por notificación push. Inicio de sesión con email o Google.",
+  ],
+  [
+    "L3 Stripe",
+    LONG.replace("Se envía un recordatorio por notificación push antes de cada cita.", "Las citas se pagan por adelantado con tarjeta mediante Stripe."),
+  ],
   ["U1", "Pipeline de datos que carga las ventas diarias de 40 tiendas en BigQuery"],
   ["U2", "Web SaaS de facturación para autónomos con informes trimestrales de IVA"],
 ];

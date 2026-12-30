@@ -7,7 +7,19 @@
 
 import type { SessionState } from "../routers/sessions.ts";
 import type { AnchorRule, Tier, TierRule } from "../sessions.ts";
-import type { AcbResponse, BossDecision, BossTrace, CacheKind, CriticFeedback, DetailLevel, EstimationResponse, EstimationResult, OutputFormat, Phase, ProjectType } from "../schemas.ts";
+import type {
+  AcbResponse,
+  BossDecision,
+  BossTrace,
+  CacheKind,
+  CriticFeedback,
+  DetailLevel,
+  EstimationResponse,
+  EstimationResult,
+  OutputFormat,
+  Phase,
+  ProjectType,
+} from "../schemas.ts";
 
 // 422: lista de campos; 400 (guardarraíl): {reason, message}; 404, 413, 415, 502 y 503: texto.
 type ErrorBody = { detail: string | { reason: string; message: string } | { loc: (string | number)[]; msg: string }[] };
@@ -111,7 +123,11 @@ function phasesTable({ phases, total_hours, total_cost_eur }: EstimationResult):
 }
 
 function lineItems({ phases }: EstimationResult): HTMLElement {
-  return el("ol", undefined, ...phases.map(({ name, hours: h, cost_eur, summary }) => el("li", undefined, el("strong", `${name}: ${hours(h)} (${euros(cost_eur)})`), el("p", summary))));
+  return el(
+    "ol",
+    undefined,
+    ...phases.map(({ name, hours: h, cost_eur, summary }) => el("li", undefined, el("strong", `${name}: ${hours(h)} (${euros(cost_eur)})`), el("p", summary))),
+  );
 }
 
 /** El resultado según el formato pedido. narrative pone el resumen en párrafos y deja las fases plegadas. */
@@ -120,7 +136,13 @@ function renderResult(result: EstimationResult, format: OutputFormat): Node[] {
   const nodes: Node[] = [withClass(el("p", `Confianza: ${result.confidence_pct} % `, bar), "caption")];
   if (result.confidence_pct < LOW_CONFIDENCE) nodes.push(withClass(el("p", "Out of scope: el modelo no ve aquí un proyecto que pueda estimar."), "warning"));
   nodes.push(...result.summary.split(/\n+/).map((paragraph) => el("p", paragraph)));
-  nodes.push(format === "phases_table" ? phasesTable(result) : format === "line_items" ? lineItems(result) : el("details", undefined, el("summary", "Fases"), phasesTable(result)));
+  nodes.push(
+    format === "phases_table"
+      ? phasesTable(result)
+      : format === "line_items"
+        ? lineItems(result)
+        : el("details", undefined, el("summary", "Fases"), phasesTable(result)),
+  );
   nodes.push(el("p", undefined, el("strong", `Total: ${hours(result.total_hours)} · ${euros(result.total_cost_eur)}`)));
   nodes.push(el("p", `Duración: ${result.duration_weeks} semanas`), el("p", `Equipo: ${result.team}`));
   return nodes;
@@ -172,7 +194,9 @@ function renderSession({ project_metadata: metadata, turns, max_turns, summary, 
   $("summary").textContent = summary ?? "—";
   $("tier").textContent = last_resolved_tier && last_tier_rule ? `${TIERS[last_resolved_tier]} · ${last_tier_rule} (${TIER_RULES[last_tier_rule]})` : "—";
   $("anchors").replaceChildren(
-    ...(anchors.length ? anchors.map(({ rules }, index) => el("li", `Anclado ${index + 1}: ${rules.map((rule) => ANCHOR_LABELS[rule]).join(", ")}`)) : [el("li", "—")]),
+    ...(anchors.length
+      ? anchors.map(({ rules }, index) => el("li", `Anclado ${index + 1}: ${rules.map((rule) => ANCHOR_LABELS[rule]).join(", ")}`))
+      : [el("li", "—")]),
   );
 }
 
@@ -193,7 +217,8 @@ async function resumeSession(): Promise<void> {
       const state = await api<SessionState>(`/sessions/${saved}`);
       sessionId = saved;
       renderSession(state);
-      if (state.turns > 0) thread.append(withClass(el("p", `Conversación retomada: el servidor recuerda ${state.turns} turnos, aunque aquí no se vean.`), "caption"));
+      if (state.turns > 0)
+        thread.append(withClass(el("p", `Conversación retomada: el servidor recuerda ${state.turns} turnos, aunque aquí no se vean.`), "caption"));
       return;
     } catch {
       // ya no existe: se empieza otra
@@ -238,7 +263,10 @@ form.addEventListener("submit", async (event) => {
       ["Versión del prompt", response.prompt_version],
       ["Caché", response.cached ? CACHE_LABELS[response.cached][0] : "no"],
       ["Tiempo total", `${((performance.now() - started) / 1000).toFixed(1)} s`],
-      ["Actor-Critic-Boss", "acb" in response ? `${response.acb.final_decision} · ${response.acb.iterations_run} ${response.acb.iterations_run === 1 ? "ronda" : "rondas"}` : "no"],
+      [
+        "Actor-Critic-Boss",
+        "acb" in response ? `${response.acb.final_decision} · ${response.acb.iterations_run} ${response.acb.iterations_run === 1 ? "ronda" : "rondas"}` : "no",
+      ],
     ]);
   } catch (error) {
     const lost = (error as { status?: number }).status === 404;

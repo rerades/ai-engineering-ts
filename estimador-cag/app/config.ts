@@ -35,7 +35,10 @@ const EnvSchema = z
     // true = busca y registra la similitud, pero no sirve nunca de la caché semántica (para calibrar el umbral).
     SEMANTIC_CACHE_LOG_ONLY: unsetIfEmpty(z.stringbool().default(false)),
     APP_ENV: z.string().default("development"),
-    PROMPT_VERSION: z.string().regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…").default("v3"), // carpeta de app/prompts/estimation/
+    PROMPT_VERSION: z
+      .string()
+      .regex(/^v\d+$/, "PROMPT_VERSION debe ser v1, v2…")
+      .default("v3"), // carpeta de app/prompts/estimation/
     PORT: z.coerce.number().int().default(8000),
     // Turnos (pregunta + respuesta) de una sesión que ve el modelo; los anteriores solo sobreviven en project_metadata.
     SESSION_MAX_TURNS: z.coerce.number().int().min(1).default(6),

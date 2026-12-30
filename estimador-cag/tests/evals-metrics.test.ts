@@ -82,8 +82,14 @@ test("content_recall no aplica a un caso fuera de alcance", () => {
 });
 
 test("runAllMetrics devuelve las tres en orden", () => {
-  const results = runAllMetrics(golden({ expected_in_summary: ["CRM"], expected_technologies_any_of: ["React"], expected_cost_range_eur: [10_000, 50_000] }), good());
-  assert.deepEqual(results.map(({ name }) => name), ["schema_adherence", "cost_bounds", "content_recall"]);
+  const results = runAllMetrics(
+    golden({ expected_in_summary: ["CRM"], expected_technologies_any_of: ["React"], expected_cost_range_eur: [10_000, 50_000] }),
+    good(),
+  );
+  assert.deepEqual(
+    results.map(({ name }) => name),
+    ["schema_adherence", "cost_bounds", "content_recall"],
+  );
   assert.ok(results.every(({ passed }) => passed));
 });
 
@@ -94,7 +100,10 @@ test("el dataset calibrado es el de Python con la regla fija: coste por 50/62,5,
   const original = loadDataset(ORIGINAL_DATASET);
   const calibrated = loadDataset(CALIBRATED_DATASET);
   assert.equal(calibrated.length, 16);
-  assert.deepEqual(calibrated.map(({ id }) => id), original.map(({ id }) => id));
+  assert.deepEqual(
+    calibrated.map(({ id }) => id),
+    original.map(({ id }) => id),
+  );
   calibrated.forEach((spanish, index) => {
     const english = original[index]!;
     assert.equal(spanish.expected_in_summary.length, english.expected_in_summary.length, `${english.id}: un término traducido por cada término`);

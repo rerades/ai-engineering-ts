@@ -68,7 +68,10 @@ test("en un turno de sesión el número de fases tiene que caer en el rango de s
     for (const n of [min - 1, max + 1]) {
       const parsed = schema.safeParse(withPhases(n));
       assert.ok(!parsed.success, `${level} con ${n} fases`);
-      assert.deepEqual(parsed.error.issues.map(({ path }) => path), [["phases"]]);
+      assert.deepEqual(
+        parsed.error.issues.map(({ path }) => path),
+        [["phases"]],
+      );
       // Más de 15 ya lo rechaza el max(15) de EstimationResult, con su propio mensaje.
       if (n <= 15) assert.match(parsed.error.issues[0]!.message, new RegExp(`entre ${min} y ${max} fases y hay ${n}`));
     }

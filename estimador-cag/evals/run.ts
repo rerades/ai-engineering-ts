@@ -93,7 +93,13 @@ export async function runEval({
   mode,
   judge,
   onRow,
-}: { request: Request; cases: GoldenCase[]; mode: Mode; judge?: Judge; onRow?: (row: Row) => void }): Promise<Report> {
+}: {
+  request: Request;
+  cases: GoldenCase[];
+  mode: Mode;
+  judge?: Judge;
+  onRow?: (row: Row) => void;
+}): Promise<Report> {
   const rows: Row[] = [];
   for (const golden of cases) {
     let row: Row;

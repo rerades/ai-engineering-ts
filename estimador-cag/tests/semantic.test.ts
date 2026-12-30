@@ -4,7 +4,14 @@ import { test } from "node:test";
 import { createSemanticCache, type Embed } from "../app/cache/semantic.ts";
 import { MemoryStore, type Store } from "../app/cache/store.ts";
 
-const PARTS = { prompt_version: "v3", llm: "openai:gpt-4o-mini", project_type: "mobile_app", detail_level: "medium", output_format: "phases_table", context: "x" };
+const PARTS = {
+  prompt_version: "v3",
+  llm: "openai:gpt-4o-mini",
+  project_type: "mobile_app",
+  detail_level: "medium",
+  output_format: "phases_table",
+  context: "x",
+};
 
 /** Un vector cuya similitud coseno con BASE es exactamente `similarity`. */
 const at = (similarity: number) => [similarity, Math.sqrt(1 - similarity ** 2)];

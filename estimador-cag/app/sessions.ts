@@ -89,7 +89,11 @@ const NEGATIONS = new Set(["no", "sin", "ni", "nunca", "jamás", "not", "never",
 // ponytail: tres palabras de contexto; una negación más lejana ("no sé si os lo dije, pero firmamos el NDA" sí
 // ancla, bien) o una doble negación se escapan. Suficiente para no anclar lo que el cliente niega de forma directa.
 function negated(text: string, index: number): boolean {
-  const clause = text.slice(0, index).split(/[.;:!?,\n]/).at(-1) ?? "";
+  const clause =
+    text
+      .slice(0, index)
+      .split(/[.;:!?,\n]/)
+      .at(-1) ?? "";
   return clause
     .toLowerCase()
     .split(/\s+/)
@@ -100,9 +104,7 @@ function negated(text: string, index: number): boolean {
 
 /** Las reglas que cumple el texto del cliente, en el orden de la tabla. Vacío: no es un turno anclado. */
 export function detectAnchors(text: string): AnchorRule[] {
-  return (Object.keys(ANCHOR_RULES) as AnchorRule[]).filter((rule) =>
-    [...text.matchAll(ANCHOR_RULES[rule])].some((match) => !negated(text, match.index)),
-  );
+  return (Object.keys(ANCHOR_RULES) as AnchorRule[]).filter((rule) => [...text.matchAll(ANCHOR_RULES[rule])].some((match) => !negated(text, match.index)));
 }
 
 /** Para quién se escribe la estimación: cambia el enfoque del prompt (bloque <audience>, v6). */

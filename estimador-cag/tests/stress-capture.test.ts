@@ -44,7 +44,8 @@ async function turn(app: App, sessionId: string, transcript: string) {
   assert.equal(response.status, 200);
 }
 
-const observedOf = async (app: App, sessionId: string) => TurnObserved.parse((await (await app.request(`/api/v1/sessions/${sessionId}`)).json()).last_turn_observed);
+const observedOf = async (app: App, sessionId: string) =>
+  TurnObserved.parse((await (await app.request(`/api/v1/sessions/${sessionId}`)).json()).last_turn_observed);
 
 test("un turno que saca otro de la ventana deja tres llamadas: la estimación y, a la vez, metadatos y resumen", async () => {
   const settings = parseSettings({ OPENAI_API_KEY: "fake", SESSION_MAX_TURNS: "1" });
@@ -132,7 +133,14 @@ const server = createServer(async (req, res) => {
   const headers = { "x-ratelimit-remaining-requests": "99", "x-ratelimit-limit-tokens": "200000", "x-request-id": "r1" };
   if (req.url?.endsWith("/embeddings")) {
     res.writeHead(200, { "Content-Type": "application/json", ...headers });
-    res.end(JSON.stringify({ object: "list", model: "emb", data: [{ object: "embedding", index: 0, embedding: [1, 0] }], usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.00001 } }));
+    res.end(
+      JSON.stringify({
+        object: "list",
+        model: "emb",
+        data: [{ object: "embedding", index: 0, embedding: [1, 0] }],
+        usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.00001 },
+      }),
+    );
     return;
   }
   const isMetadata = JSON.stringify(body.response_format).includes("project_name");
@@ -179,7 +187,7 @@ test("con el SDK de OpenAI: estado HTTP, rate limit, tokens cacheados, coste y e
   assert.equal(estimator?.cached_tokens, 64);
   assert.equal(estimator?.cost_usd, 0.0002);
   assert.deepEqual(estimator?.rate_limit, { "x-ratelimit-remaining-requests": "99", "x-ratelimit-limit-tokens": "200000" });
-  assert.deepEqual((estimator?.raw_usage as { prompt_tokens_details: unknown }).prompt_tokens_details, { cached_tokens: 64 });
+  assert.deepEqual((estimator!.raw_usage as { prompt_tokens_details: unknown }).prompt_tokens_details, { cached_tokens: 64 });
   const chat = received.filter(({ path }) => path.endsWith("/chat/completions"));
   assert.equal(estimator?.prompt_sha256, chat[0]?.messagesSha, "el hash es el de los mensajes que llegaron al servidor");
   assert.ok(estimator?.started_at && estimator.ended_at && estimator.started_at <= estimator.ended_at);
