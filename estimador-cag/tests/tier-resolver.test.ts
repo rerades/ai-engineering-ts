@@ -22,7 +22,10 @@ test("un NDA en la transcripción da executive", () => {
 });
 
 test("un NDA en el alcance acordado da executive", () => {
-  assert.deepEqual(resolveTier("Just a follow up.", { ...EMPTY_METADATA, agreed_scope: "Under embargo until Q4." }), { tier: "executive", rule: "nda_detected" });
+  assert.deepEqual(resolveTier("Just a follow up.", { ...EMPTY_METADATA, agreed_scope: "Under embargo until Q4." }), {
+    tier: "executive",
+    rule: "nda_detected",
+  });
 });
 
 test("una normativa da executive", () => {

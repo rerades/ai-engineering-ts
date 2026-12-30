@@ -23,10 +23,14 @@ const semanticCache = embeddings
   ? createSemanticCache({ store, embed: openAIEmbeddings({ ...embeddings, baseURL: embeddings.baseUrl }), embeddingModel: embeddings.model, ...semantic })
   : undefined;
 if (!embeddings) log("warning", "semantic_cache_disabled", { reason: "Sin OPENAI_API_KEY no hay embeddings ni caché semántica" });
-if (embeddings && semantic.logOnly) log("warning", "semantic_cache_log_only", { reason: "SEMANTIC_CACHE_LOG_ONLY: busca y registra la similitud, pero no sirve" });
+if (embeddings && semantic.logOnly)
+  log("warning", "semantic_cache_log_only", { reason: "SEMANTIC_CACHE_LOG_ONLY: busca y registra la similitud, pero no sirve" });
 
 const criticProvider = createProvider(settings, settings.criticModel); // Actor-Critic-Boss: el Critic con CRITIC_MODEL
-const app = createApp({ settings, estimator: createEstimator({ settings, provider: createProvider(settings), criticProvider, moderate, store, semanticCache }) });
+const app = createApp({
+  settings,
+  estimator: createEstimator({ settings, provider: createProvider(settings), criticProvider, moderate, store, semanticCache }),
+});
 
 serve({ fetch: app.fetch, port: settings.port }, ({ port }) => {
   process.stdout.write(`Estimador CAG en http://localhost:${port} (docs en /docs)\n`);

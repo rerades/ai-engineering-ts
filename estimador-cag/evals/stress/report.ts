@@ -47,7 +47,8 @@ export function parseCsv(text: string): CsvRow[] {
 }
 
 const num = (value: string | undefined) => (value === undefined || value === "" ? null : Number(value));
-const nums = (rows: readonly CsvRow[], column: string) => rows.map((row) => num(row[column])).filter((value): value is number => value !== null && Number.isFinite(value));
+const nums = (rows: readonly CsvRow[], column: string) =>
+  rows.map((row) => num(row[column])).filter((value): value is number => value !== null && Number.isFinite(value));
 const fmt = (value: number | null | undefined, digits = 0) => (value === null || value === undefined || Number.isNaN(value) ? "—" : value.toFixed(digits));
 const usd = (value: number | null | undefined) => fmt(value, 6);
 const ci = ({ estimate, lo, hi }: Interval) => (Number.isNaN(estimate) ? "—" : `${fmt(estimate)} [${fmt(lo)}, ${fmt(hi)}]`);
@@ -257,7 +258,18 @@ export function buildReport({
       );
       const turns = [...perTurn.keys()].map(Number).sort((a, b) => a - b);
       let cumulative = 0;
-      return [id, new Map(turns.map((turn) => [turn, { cost: mean(nums(perTurn.get(String(turn)) ?? [], "cost_usd")), cumulative: (cumulative += mean(nums(perTurn.get(String(turn)) ?? [], "cost_usd"))) }]))];
+      return [
+        id,
+        new Map(
+          turns.map((turn) => [
+            turn,
+            {
+              cost: mean(nums(perTurn.get(String(turn)) ?? [], "cost_usd")),
+              cumulative: (cumulative += mean(nums(perTurn.get(String(turn)) ?? [], "cost_usd"))),
+            },
+          ]),
+        ),
+      ];
     }),
   );
   const maxTurn = Math.max(0, ...[...curves.values()].flatMap((curve) => [...curve.keys()]));
@@ -314,7 +326,17 @@ export function buildReport({
         cellsOf.map(([key, group]) => {
           const [arm = "", scenario = "", n = "", kb = ""] = key.split("\t");
           const twin = probes.filter((row) => row.scenario === scenario && row.n_turns === n && row.attachment_kb === kb);
-          return [arm, scenario, n, kb, group.length, avg(twin, "stored_recall"), avg(group, "stored_recall"), avg(twin, "probe_recall"), avg(group, "probe_recall")];
+          return [
+            arm,
+            scenario,
+            n,
+            kb,
+            group.length,
+            avg(twin, "stored_recall"),
+            avg(group, "stored_recall"),
+            avg(twin, "probe_recall"),
+            avg(group, "probe_recall"),
+          ];
         }),
       ),
       "",
@@ -332,8 +354,21 @@ export function buildReport({
       [...groupBy(firstTurns, (row) => row.attachment_kb ?? "")]
         .sort(([a], [b]) => Number(a) - Number(b))
         .map(([kb, group]) => {
-          const found = [...groupBy(group.flatMap((row) => (row.needles_found ?? "").split(" ").filter(Boolean)), (id) => id)].map(([id, hits]) => `${id}×${hits.length}`);
-          return [kb, group.length, avg(group, "attachments_total_chars"), avg(group, "tokens_in"), fmt(median(nums(measured(group), "latency_ms"))), avg(group, "needle_recall"), found.join(" ") || "—"];
+          const found = [
+            ...groupBy(
+              group.flatMap((row) => (row.needles_found ?? "").split(" ").filter(Boolean)),
+              (id) => id,
+            ),
+          ].map(([id, hits]) => `${id}×${hits.length}`);
+          return [
+            kb,
+            group.length,
+            avg(group, "attachments_total_chars"),
+            avg(group, "tokens_in"),
+            fmt(median(nums(measured(group), "latency_ms"))),
+            avg(group, "needle_recall"),
+            found.join(" ") || "—",
+          ];
         }),
     ),
     "",
@@ -431,7 +466,9 @@ export function buildReport({
   out.push("## Conciliación de costes", "");
   const csvTotal = nums(allRows, "cost_usd").reduce((a, b) => a + b, 0);
   const jsonlTotal = calls.reduce((total, { cost_usd }) => total + (cost_usd ?? 0), 0);
-  const byRole = [...groupBy(calls, ({ role }) => role)].map(([role, group]) => [role, group.length, usd(group.reduce((t, { cost_usd }) => t + (cost_usd ?? 0), 0))] as (string | number)[]);
+  const byRole = [...groupBy(calls, ({ role }) => role)].map(
+    ([role, group]) => [role, group.length, usd(group.reduce((t, { cost_usd }) => t + (cost_usd ?? 0), 0))] as (string | number)[],
+  );
   out.push(
     table(
       ["fuente", "USD"],
@@ -459,7 +496,10 @@ export function buildReport({
       return [...key.split("\t"), totals.length, usd(median(totals)), usd(Math.max(...totals)), over] as (string | number)[];
     });
   out.push(
-    table(["escenario", "N", "adjunto KB", "sesiones", "P50 USD", "máx USD", `sobre ${sessionBudgetUsd === undefined ? "presupuesto" : usd(sessionBudgetUsd)}`], perSession),
+    table(
+      ["escenario", "N", "adjunto KB", "sesiones", "P50 USD", "máx USD", `sobre ${sessionBudgetUsd === undefined ? "presupuesto" : usd(sessionBudgetUsd)}`],
+      perSession,
+    ),
     "",
   );
 
@@ -508,6 +548,15 @@ if (import.meta.main) {
     .map((line) => JSON.parse(line) as Call);
   const predictions = existsSync(values.predictions) ? readFileSync(values.predictions, "utf8") : null;
   const reading = existsSync(values.reading) ? readFileSync(values.reading, "utf8") : null;
-  writeFileSync(values.output, buildReport({ rows, calls, predictions, reading, sessionBudgetUsd: values["session-budget-usd"] === undefined ? undefined : Number(values["session-budget-usd"]) }));
+  writeFileSync(
+    values.output,
+    buildReport({
+      rows,
+      calls,
+      predictions,
+      reading,
+      sessionBudgetUsd: values["session-budget-usd"] === undefined ? undefined : Number(values["session-budget-usd"]),
+    }),
+  );
   process.stderr.write(`${values.output}: ${rows.length} filas, ${calls.length} llamadas\n`);
 }

@@ -33,8 +33,7 @@ function makeApp(provider: Provider = new FakeProvider(), moderate?: Moderate, e
 
 const firstPartial = JSON.parse(`${FAKE_TEXT_PARTS[0]}"}`);
 
-const shape = (body: Record<string, unknown>) =>
-  Object.fromEntries(Object.entries(body).map(([key, value]) => [key, value === null ? "null" : typeof value]));
+const shape = (body: Record<string, unknown>) => Object.fromEntries(Object.entries(body).map(([key, value]) => [key, value === null ? "null" : typeof value]));
 
 const post = (app: ReturnType<typeof makeApp>, path: string, body: unknown) =>
   app.request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -122,7 +121,9 @@ test("POST /api/v1/estimate/stream emite los parciales y termina con un done con
 
 test("en el stream, una respuesta que no valida emite retry con los errores y vuelven los parciales del intento nuevo", async () => {
   const bad = { ...FAKE_RESULT, total_hours: 1 };
-  const events = await sseEvents(await post(makeApp(new ScriptedProvider([JSON.stringify(bad), JSON.stringify(FAKE_RESULT)])), "/api/v1/estimate/stream", estimationRequest(DESCRIPTION)));
+  const events = await sseEvents(
+    await post(makeApp(new ScriptedProvider([JSON.stringify(bad), JSON.stringify(FAKE_RESULT)])), "/api/v1/estimate/stream", estimationRequest(DESCRIPTION)),
+  );
   assert.deepEqual(
     events.map(({ event }) => event),
     ["partial", "retry", "partial", "done"],
@@ -180,7 +181,7 @@ test("?prompt_version elige la versión del prompt en /estimate, /estimate/strea
   assert.equal((await (await post(app, "/api/v1/estimate?prompt_version=v2", body)).json()).prompt_version, "v2");
   assert.equal((await (await post(app, "/api/v1/estimate", body)).json()).prompt_version, "v3", "sin query, PROMPT_VERSION");
   const events = await sseEvents(await post(app, "/api/v1/estimate/stream?prompt_version=v2", body));
-  assert.equal((events.at(-1)?.data as { prompt_version: string }).prompt_version, "v2");
+  assert.equal((events.at(-1)!.data as { prompt_version: string }).prompt_version, "v2");
   const prompt = await (await post(app, "/api/v1/prompt?prompt_version=v2", body)).json();
   assert.equal(prompt.system, renderEstimationPrompt(body, "v2").system);
 });
@@ -229,7 +230,11 @@ test("un guardarraíl de entrada es un 400 con {reason, message} en las dos ruta
 });
 
 test("lo que marca la moderación es un 400 moderation; si la moderación falla, la estimación sigue", async () => {
-  const flagged = await post(makeApp(new FakeProvider(), async () => ["violence"]), "/api/v1/estimate", estimationRequest(DESCRIPTION));
+  const flagged = await post(
+    makeApp(new FakeProvider(), async () => ["violence"]),
+    "/api/v1/estimate",
+    estimationRequest(DESCRIPTION),
+  );
   assert.equal(flagged.status, 400);
   assert.equal((await flagged.json()).detail.reason, "moderation");
 
@@ -249,7 +254,7 @@ test("una respuesta fuera de alcance llega sin fases ni importes, también en el
   assert.equal(result.total_cost_eur, 0);
 
   const events = await sseEvents(await post(makeApp(new ScriptedProvider([text])), "/api/v1/estimate/stream", body));
-  assert.deepEqual((events.at(-1)?.data as { result: typeof result }).result.phases, [NOT_ESTIMATED_PHASE]);
+  assert.deepEqual((events.at(-1)!.data as { result: typeof result }).result.phases, [NOT_ESTIMATED_PHASE]);
 });
 
 test("en el stream, los parciales de una respuesta con poca confianza no llevan fases ni importes", async () => {

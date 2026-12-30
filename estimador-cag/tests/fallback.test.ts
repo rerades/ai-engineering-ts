@@ -19,6 +19,7 @@ async function drain(stream: AsyncGenerator<StreamItem>): Promise<StreamItem[]> 
 
 /** Falla siempre antes del primer trozo, sea cual sea el prompt. */
 class DownProvider extends FakeProvider {
+  // oxlint-disable-next-line require-yield -- tiene que ser generador para sustituir a stream(), pero falla antes de dar nada
   override async *stream(): AsyncGenerator<StreamItem> {
     this.calls += 1;
     throw new Error(`${this.label} caído`);

@@ -27,7 +27,10 @@ export const SessionState = z
     project_metadata: ProjectMetadata,
     turns: z.number().int().openapi({ description: "Turnos en la ventana del historial: los que verá el modelo en el siguiente" }),
     max_turns: z.number().int().openapi({ description: "SESSION_MAX_TURNS: a partir de ahí los más antiguos salen de la ventana" }),
-    summary: z.string().nullable().openapi({ description: "Resumen acumulado de los turnos normales que salieron de la ventana; null hasta que sale el primero" }),
+    summary: z
+      .string()
+      .nullable()
+      .openapi({ description: "Resumen acumulado de los turnos normales que salieron de la ventana; null hasta que sale el primero" }),
     anchors: z.array(z.object({ rules: z.array(AnchorRule), transcript: z.string() })).openapi({
       description:
         "Los turnos anclados que ya salieron de la ventana, en orden, con las reglas que los anclaron y lo que escribió el cliente " +

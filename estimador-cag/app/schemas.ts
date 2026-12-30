@@ -24,11 +24,7 @@ export const EstimationRequest = z
     detail_level: DetailLevel,
     output_format: OutputFormat,
     // ponytail: máximo 5 para acotar el tamaño (y el coste) del prompt; subirlo si hace falta más contexto.
-    reference_projects: z
-      .array(ReferenceProject)
-      .max(5)
-      .nullish()
-      .openapi({ description: "Proyectos parecidos ya hechos, para calibrar las horas" }),
+    reference_projects: z.array(ReferenceProject).max(5).nullish().openapi({ description: "Proyectos parecidos ya hechos, para calibrar las horas" }),
   })
   .openapi("EstimationRequest");
 
@@ -177,9 +173,7 @@ export const BossTrace = z
 
 export const AcbResponse = EstimationResponse.extend({ acb: BossTrace }).openapi("AcbResponse");
 
-export const PromptPreview = z
-  .object({ prompt_version: z.string(), system: z.string(), user: z.string() })
-  .openapi("PromptPreview");
+export const PromptPreview = z.object({ prompt_version: z.string(), system: z.string(), user: z.string() }).openapi("PromptPreview");
 
 export type PromptPreview = z.infer<typeof PromptPreview>;
 export type ReferenceProject = z.infer<typeof ReferenceProject>;

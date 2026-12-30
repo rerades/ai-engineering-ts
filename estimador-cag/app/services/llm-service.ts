@@ -19,8 +19,27 @@ import {
   renderMetadataExtractionPrompt,
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
-import { type BossTrace, type CacheKind, CriticFeedback, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD, SessionEstimationResult } from "../schemas.ts";
-import { ConversationSummary, detectAnchors, EMPTY_METADATA, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
+import {
+  type BossTrace,
+  type CacheKind,
+  CriticFeedback,
+  EstimationResult,
+  type EstimationRequest,
+  LOW_CONFIDENCE_THRESHOLD,
+  SessionEstimationResult,
+} from "../schemas.ts";
+import {
+  ConversationSummary,
+  detectAnchors,
+  EMPTY_METADATA,
+  isEmpty,
+  mergeMetadata,
+  ProjectMetadata,
+  resolveTier,
+  type Session,
+  type Tier,
+  type Turn,
+} from "../sessions.ts";
 import { type Actor, runBoss } from "./boss.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
@@ -384,11 +403,7 @@ export function createEstimator({
 
     // La descripción y el texto de los proyectos de referencia: los dos acaban en el prompt.
     checkInput: ({ description, reference_projects }) =>
-      checkInput(
-        [description, ...(reference_projects ?? []).flatMap(({ name, summary }) => [name, summary])].join("\n"),
-        moderate,
-        settings.guardrailsLogOnly,
-      ),
+      checkInput([description, ...(reference_projects ?? []).flatMap(({ name, summary }) => [name, summary])].join("\n"), moderate, settings.guardrailsLogOnly),
 
     streamEstimation,
 

@@ -25,7 +25,11 @@ const PROJECT_NAME = /(?:proyecto|nombre:)\s+(\p{Lu}\p{L}+(?:\s\p{Lu}\p{L}+)?)/u
 const blocks = (text: string, tag: string) => [...text.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))].map((match) => match[1] ?? "");
 
 /** Sin etiquetas ni saltos repetidos: el texto de un prompt como lo "leería" el modelo falso. */
-const plain = (text: string) => text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+const plain = (text: string) =>
+  text
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 function respond({ system, messages }: ChatPrompt, format: z.ZodType): string {
   const user = messages.at(-1)?.content ?? "";
@@ -51,7 +55,12 @@ function respond({ system, messages }: ChatPrompt, format: z.ZodType): string {
   const all = plain([system, ...messages.map(({ content }) => content)].join(" "));
   const [phaseCount] = PHASE_COUNT.medium;
   const hours = 20 + Math.round(all.length / 500);
-  const phases = Array.from({ length: phaseCount }, (_, i) => ({ name: `Fase ${i + 1}`, hours, cost_eur: hours * 50, summary: `Trabajo de la fase ${i + 1} del proyecto.` }));
+  const phases = Array.from({ length: phaseCount }, (_, i) => ({
+    name: `Fase ${i + 1}`,
+    hours,
+    cost_eur: hours * 50,
+    summary: `Trabajo de la fase ${i + 1} del proyecto.`,
+  }));
   return JSON.stringify({
     summary: `Dry-run: ${all.slice(-1400)}`,
     confidence_pct: 80,

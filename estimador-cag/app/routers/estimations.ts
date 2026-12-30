@@ -93,8 +93,7 @@ export const llmError = (error: unknown) =>
 
 export const toResponse = ({ result, promptVersion, cached }: Estimation): EstimationResponse => ({ result, prompt_version: promptVersion, cached });
 
-export const guardrailResponse = (c: Context, error: InputGuardrailViolation) =>
-  c.json({ detail: { reason: error.reason, message: error.message } }, 400);
+export const guardrailResponse = (c: Context, error: InputGuardrailViolation) => c.json({ detail: { reason: error.reason, message: error.message } }, 400);
 
 /** Un router con los 422 de FastAPI: los del esquema y el del cuerpo que ni se puede leer. */
 export function fastApiRouter() {

@@ -21,7 +21,13 @@ const SUMMARY = "El cliente pidió una app de reservas de amarres llamada Proyec
 const FEEDBACK: CriticFeedback = {
   verdict: "needs_iteration",
   issues: [
-    { category: "unrealistic_estimate", severity: "critical", field_path: "total_cost_eur", description: "4.000 € se queda corto para el alcance", suggested_fix: "Revisa las horas" },
+    {
+      category: "unrealistic_estimate",
+      severity: "critical",
+      field_path: "total_cost_eur",
+      description: "4.000 € se queda corto para el alcance",
+      suggested_fix: "Revisa las horas",
+    },
     { category: "tier_mismatch", severity: "minor", field_path: "summary", description: "Demasiada jerga", suggested_fix: null },
   ],
   confidence_in_review: 80,

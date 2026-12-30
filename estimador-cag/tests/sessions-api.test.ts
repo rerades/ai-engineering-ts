@@ -262,7 +262,7 @@ test("una sesión que no existe es un 404, también al estimar", async () => {
   assert.equal(typeof (await response.json()).detail, "string");
 });
 
-test("un <input type=file> sin nada elegido manda una parte vacía con filename=\"\": no es un adjunto", async () => {
+test('un <input type=file> sin nada elegido manda una parte vacía con filename="": no es un adjunto', async () => {
   const { app, estimations } = makeApp(fakeLLM());
   // Así lo manda el navegador; FormData de Node quita el filename vacío y no sirve para reproducirlo.
   const BOUNDARY = "----WebKitFormBoundary7MA4YWxkTrZu0gW";
@@ -385,7 +385,9 @@ test("el tier: sin elegirlo lo deciden las reglas, elegido gana, y el panel ve e
 
   assert.deepEqual(
     estimations().map(({ system }) => AUDIENCE.exec(system)?.[1]),
-    ["executive", "developer"].map((tier) => `La estimación de este turno es para el tier "${tier}". Adapta el enfoque; el número de fases lo sigue marcando el nivel de detalle.`),
+    ["executive", "developer"].map(
+      (tier) => `La estimación de este turno es para el tier "${tier}". Adapta el enfoque; el número de fases lo sigue marcando el nivel de detalle.`,
+    ),
   );
 
   const invalid = await turn(app, id, "Una app para reservar amarres en un club náutico", [], { tier: "ceo" });
@@ -396,7 +398,10 @@ test("el tier: sin elegirlo lo deciden las reglas, elegido gana, y el panel ve e
 test("en el primer turno el tier cuenta: con otro tier no hay acierto en ninguna caché", async () => {
   const { app, estimations } = makeApp(fakeLLM());
   await turn(app, await createSession(app), FIRST);
-  for (const [text, tier] of [[FIRST, "pm"], [FIRST_PARAPHRASE, "developer"]] as const) {
+  for (const [text, tier] of [
+    [FIRST, "pm"],
+    [FIRST_PARAPHRASE, "developer"],
+  ] as const) {
     assert.equal((await (await turn(app, await createSession(app), text, [], { tier })).json()).cached, null, text);
   }
   assert.equal(estimations().length, 3);
@@ -414,7 +419,10 @@ const withPhases = (n: number): EstimationResult => ({
 
 for (const path of ["estimate", "estimate-acb"]) {
   test(`${path} con detail_level detailed: 5 fases vuelven al modelo con el error y sale el reintento de 8; con 8 a la primera no se reintenta`, async () => {
-    for (const [answers, calls] of [[[FAKE_RESULT, withPhases(8)], 2], [[withPhases(8)], 1]] as const) {
+    for (const [answers, calls] of [
+      [[FAKE_RESULT, withPhases(8)], 2],
+      [[withPhases(8)], 1],
+    ] as const) {
       const queue = [...answers];
       const provider = new RespondingProvider((_prompt, format) => {
         if (format === ProjectMetadata) return JSON.stringify(EMPTY_METADATA);

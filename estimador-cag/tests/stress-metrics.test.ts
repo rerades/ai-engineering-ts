@@ -65,7 +65,11 @@ test("un hecho cuenta como palabra entera: PIN no está en pintura, ni 30.000 �
 });
 
 test("memory_drift: encuentra el hecho donde se guardó, no donde no se mira, y falla si no está", () => {
-  const snapshot = { summary: "El cliente quiere exportar a CSV.", anchors: ["el presupuesto está aprobado: 30.000 €"], metadata: { ...EMPTY_METADATA, project_name: "Proyecto Andamio" } };
+  const snapshot = {
+    summary: "El cliente quiere exportar a CSV.",
+    anchors: ["el presupuesto está aprobado: 30.000 €"],
+    metadata: { ...EMPTY_METADATA, project_name: "Proyecto Andamio" },
+  };
   const matcher = "normalized" as const;
   assert.equal(memoryDriftMetric(fact("Andamio"), { matcher })(snapshot).score, 1);
   assert.match(memoryDriftMetric(fact("30k€"), { matcher })(snapshot).details, /anchors/);
@@ -130,7 +134,11 @@ test("control negativo: la aguja pasado el carácter 20.000 puntúa 0 tras el co
   const { text, needles } = attachmentText(100);
   const attachment = await extractText("attach_100kb.pdf", new Uint8Array(handPdf(text)), maxAttachmentChars);
   // Lo que llega al prompt y, después, a lo que guarda la sesión: aquí, como si todo pasara al resumen.
-  const snapshot = { summary: appendAttachments("Transcripción corta", [{ filename: "attach_100kb.pdf", text: attachment }]), anchors: [], metadata: EMPTY_METADATA };
+  const snapshot = {
+    summary: appendAttachments("Transcripción corta", [{ filename: "attach_100kb.pdf", text: attachment }]),
+    anchors: [],
+    metadata: EMPTY_METADATA,
+  };
   const byId = (id: string) => needles.find((needle) => needle.id === id)!;
   assert.equal(memoryDriftMetric(byId("needle_past_cap"), { matcher: "exact" })(snapshot).score, 0);
   assert.equal(memoryDriftMetric(byId("needle_10"), { matcher: "exact" })(snapshot).score, 1);

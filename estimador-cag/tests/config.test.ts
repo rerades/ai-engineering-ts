@@ -39,7 +39,10 @@ test("usa la clave y la URL del proveedor elegido; una URL vacía es la de por d
 test("CRITIC_MODEL vacío es LLM_MODEL; BOSS_MAX_ITERATIONS vacío es 3 y tiene que ser al menos 1", () => {
   const env = { OPENAI_API_KEY: "sk", LLM_MODEL: "openai/gpt-4o-mini" };
   assert.deepEqual(pick(parseSettings({ ...env, CRITIC_MODEL: "", BOSS_MAX_ITERATIONS: "" })), { criticModel: "openai/gpt-4o-mini", bossMaxIterations: 3 });
-  assert.deepEqual(pick(parseSettings({ ...env, CRITIC_MODEL: "openai/gpt-4.1-mini", BOSS_MAX_ITERATIONS: "2" })), { criticModel: "openai/gpt-4.1-mini", bossMaxIterations: 2 });
+  assert.deepEqual(pick(parseSettings({ ...env, CRITIC_MODEL: "openai/gpt-4.1-mini", BOSS_MAX_ITERATIONS: "2" })), {
+    criticModel: "openai/gpt-4.1-mini",
+    bossMaxIterations: 2,
+  });
   assert.throws(() => parseSettings({ ...env, BOSS_MAX_ITERATIONS: "0" }));
 });
 
@@ -106,11 +109,27 @@ test("la caché semántica usa OPENAI_API_KEY y OPENAI_BASE_URL; sin esa clave n
 });
 
 test("variables de caché vacías toman el defecto: un umbral vacío no es 0 (serviría cualquier cosa)", () => {
-  const empty = parseSettings({ OPENAI_API_KEY: "sk", REDIS_URL: "", CACHE_TTL: "", SEMANTIC_CACHE_TTL: "", SEMANTIC_CACHE_THRESHOLD: "", SEMANTIC_CACHE_LOG_ONLY: "" });
+  const empty = parseSettings({
+    OPENAI_API_KEY: "sk",
+    REDIS_URL: "",
+    CACHE_TTL: "",
+    SEMANTIC_CACHE_TTL: "",
+    SEMANTIC_CACHE_THRESHOLD: "",
+    SEMANTIC_CACHE_LOG_ONLY: "",
+  });
   assert.deepEqual([empty.redisUrl, empty.cacheTtlSeconds, empty.semanticCache], [undefined, 86_400, { threshold: 0.92, ttlSeconds: 86_400, logOnly: false }]);
 
-  const set = parseSettings({ OPENAI_API_KEY: "sk", REDIS_URL: "redis://localhost:6379", CACHE_TTL: "60", SEMANTIC_CACHE_THRESHOLD: "0.9", SEMANTIC_CACHE_LOG_ONLY: "true" });
-  assert.deepEqual([set.redisUrl, set.cacheTtlSeconds, set.semanticCache], ["redis://localhost:6379", 60, { threshold: 0.9, ttlSeconds: 86_400, logOnly: true }]);
+  const set = parseSettings({
+    OPENAI_API_KEY: "sk",
+    REDIS_URL: "redis://localhost:6379",
+    CACHE_TTL: "60",
+    SEMANTIC_CACHE_THRESHOLD: "0.9",
+    SEMANTIC_CACHE_LOG_ONLY: "true",
+  });
+  assert.deepEqual(
+    [set.redisUrl, set.cacheTtlSeconds, set.semanticCache],
+    ["redis://localhost:6379", 60, { threshold: 0.9, ttlSeconds: 86_400, logOnly: true }],
+  );
 
   for (const SEMANTIC_CACHE_THRESHOLD of ["1.5", "-0.1", "alto"]) {
     assert.throws(() => parseSettings({ OPENAI_API_KEY: "sk", SEMANTIC_CACHE_THRESHOLD }), /SEMANTIC_CACHE_THRESHOLD/, SEMANTIC_CACHE_THRESHOLD);

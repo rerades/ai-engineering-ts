@@ -180,7 +180,12 @@ export async function runStress(options: StressOptions): Promise<StressReport> {
     const state = SessionState.parse(await (await request(`/api/v1/sessions/${sessionId}`)).json());
     const observed = state.last_turn_observed;
     const estimate = response.ok ? Turn.parse(json).result : null;
-    const row: Row = { ...base, http_status: response.status, client_latency_ms: clientLatency, error: response.ok ? null : JSON.stringify(json).slice(0, 300) };
+    const row: Row = {
+      ...base,
+      http_status: response.status,
+      client_latency_ms: clientLatency,
+      error: response.ok ? null : JSON.stringify(json).slice(0, 300),
+    };
     if (observed) {
       Object.assign(row, observedColumns(observed), { total_cost_eur: estimate?.total_cost_eur ?? null });
       calls.push(...observed.calls.map((call) => ({ order_index: Number(base.order_index), session_id: sessionId, turn_index: observed.turn_index, ...call })));
@@ -194,7 +199,8 @@ export async function runStress(options: StressOptions): Promise<StressReport> {
   /** El tope de gasto, después de cada turno: también cuenta lo que se pagó en un turno que falló. */
   function checkSpend(observed: TurnObserved | null | undefined) {
     if (maxUsd === undefined) return;
-    if (observed && !observed.cost_complete) throw new SpendCapReached(`el turno ${observed.session_id}#${observed.turn_index} no informó su coste: el tope no se puede vigilar`);
+    if (observed && !observed.cost_complete)
+      throw new SpendCapReached(`el turno ${observed.session_id}#${observed.turn_index} no informó su coste: el tope no se puede vigilar`);
     if (spentUsd >= maxUsd) throw new SpendCapReached(`gasto informado ${spentUsd.toFixed(4)} USD ≥ --max-usd ${maxUsd}`);
   }
 
@@ -222,7 +228,8 @@ export async function runStress(options: StressOptions): Promise<StressReport> {
         row.needles_found = found.map(({ id }) => id).join(" ");
       }
       const shift = scenario.budgetShift;
-      if (estimate && shift && turnIndex === shift.turn && previousCost !== null) row.budget_shift = metric(budgetShiftMetric(shift.newBudgetEur)(previousCost, estimate.total_cost_eur));
+      if (estimate && shift && turnIndex === shift.turn && previousCost !== null)
+        row.budget_shift = metric(budgetShiftMetric(shift.newBudgetEur)(previousCost, estimate.total_cost_eur));
       previousCost = estimate?.total_cost_eur ?? null;
       emit(row);
       checkSpend(observed);
@@ -233,7 +240,18 @@ export async function runStress(options: StressOptions): Promise<StressReport> {
   async function runBurst(unit: Extract<Unit, { kind: "burst" }>, orderIndex: number) {
     const scenario = SCENARIOS[0] as Scenario;
     const ids = await Promise.all(Array.from({ length: unit.concurrency }, createSession));
-    const meta: Row = { run_seed: seed, arm: ARM, order_index: orderIndex, unit: "burst", scenario: "burst", n_turns: 1, attachment_kb: 0, repeat: unit.repeat, burst_concurrency: unit.concurrency, is_probe: false };
+    const meta: Row = {
+      run_seed: seed,
+      arm: ARM,
+      order_index: orderIndex,
+      unit: "burst",
+      scenario: "burst",
+      n_turns: 1,
+      attachment_kb: 0,
+      repeat: unit.repeat,
+      burst_concurrency: unit.concurrency,
+      is_probe: false,
+    };
     const transcript = (k: number) => `${scenario.turns[0]?.transcript}\n\n(Referencia de la reunión: B${seed}-${orderIndex}-${k})`;
     const results = await Promise.all(ids.map((id, k) => sendTurn(id, scenario.form, transcript(k), 0, meta)));
     for (const { row } of results) emit(row);
@@ -314,7 +332,8 @@ const csvCell = (value: Row[Column]) => {
   const text = value === null || value === undefined ? "" : String(value);
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
-export const toCsv = (rows: readonly Row[]) => [COLUMNS.join(","), ...rows.map((row) => COLUMNS.map((column) => csvCell(row[column])).join(","))].join("\n") + "\n";
+export const toCsv = (rows: readonly Row[]) =>
+  [COLUMNS.join(","), ...rows.map((row) => COLUMNS.map((column) => csvCell(row[column])).join(","))].join("\n") + "\n";
 export const toJsonl = (calls: readonly CallLine[]) => calls.map((call) => JSON.stringify(call)).join("\n") + (calls.length ? "\n" : "");
 export const jsonlPath = (csv: string) => csv.replace(/\.csv$/, "") + ".calls.jsonl";
 
@@ -361,7 +380,9 @@ export function parseCli(args: string[]) {
     },
   });
   const ids = list(values.scenarios, (id) => (id === "contradiction" ? ["contradiction-anchored", "contradiction-plain"] : [id])).flat();
-  const scenarios = ids.map((id) => SCENARIOS.find((scenario) => scenario.id === id) ?? fail(`--scenarios: ${id} no existe (${SCENARIOS.map((s) => s.id).join(", ")})`));
+  const scenarios = ids.map(
+    (id) => SCENARIOS.find((scenario) => scenario.id === id) ?? fail(`--scenarios: ${id} no existe (${SCENARIOS.map((s) => s.id).join(", ")})`),
+  );
   const positive = z.coerce.number().positive();
   const optionalPositive = (value: string | undefined) => (value === undefined ? undefined : positive.parse(value));
   const dryRun = values["dry-run"];
@@ -374,7 +395,12 @@ export function parseCli(args: string[]) {
     options: {
       scenarios,
       lengths: list(values.lengths, (n) => z.coerce.number().int().min(1).max(20).parse(n)),
-      attachmentSizes: list(values["attachment-sizes"], (kb) => z.coerce.number().pipe(z.union(ATTACHMENT_SIZES.map((size) => z.literal(size)))).parse(kb)),
+      attachmentSizes: list(values["attachment-sizes"], (kb) =>
+        z.coerce
+          .number()
+          .pipe(z.union(ATTACHMENT_SIZES.map((size) => z.literal(size))))
+          .parse(kb),
+      ),
       repeats: z.coerce.number().int().min(1).parse(values.repeats),
       bursts: list(values.burst, (c) => z.coerce.number().int().min(1).max(64).parse(c)),
       seed: z.coerce.number().int().parse(values.seed),
@@ -405,7 +431,9 @@ if (import.meta.main) {
   const report = await runStress({ ...options, request, onRow: () => ++done % 100 === 0 && process.stderr.write(`  ${done} filas\n`) });
   writeFileSync(output, toCsv(report.rows));
   writeFileSync(jsonlPath(output), toJsonl(report.calls));
-  process.stderr.write(`${report.rows.length} filas en ${output}, ${report.calls.length} llamadas en ${jsonlPath(output)}, ${report.spentUsd.toFixed(4)} USD informados\n`);
+  process.stderr.write(
+    `${report.rows.length} filas en ${output}, ${report.calls.length} llamadas en ${jsonlPath(output)}, ${report.spentUsd.toFixed(4)} USD informados\n`,
+  );
   if (report.aborted) {
     process.stderr.write(`ABORTADO: ${report.aborted}\n`);
     process.exitCode = 2;

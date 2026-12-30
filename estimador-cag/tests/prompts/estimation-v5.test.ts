@@ -41,7 +41,13 @@ test("el prompt del resumidor lleva el resumen anterior, el texto del cliente y 
   const first = renderConversationSummaryPrompt({ previous: null, turns });
   assert.match(first.user, /<resumen_anterior>\n<\/resumen_anterior>/);
   const { system, user } = renderConversationSummaryPrompt({ previous: SUMMARY, turns });
-  for (const text of [SUMMARY, turns[0]!.transcript, FAKE_RESULT.summary, `Total: ${FAKE_RESULT.total_hours} horas, ${FAKE_RESULT.total_cost_eur} €`, FAKE_RESULT.team]) {
+  for (const text of [
+    SUMMARY,
+    turns[0]!.transcript,
+    FAKE_RESULT.summary,
+    `Total: ${FAKE_RESULT.total_hours} horas, ${FAKE_RESULT.total_cost_eur} €`,
+    FAKE_RESULT.team,
+  ]) {
     assert.ok(user.includes(text), text);
   }
   assert.ok(!user.includes("prompt renderizado"), "el resumidor no ve la plantilla, solo lo que escribió el cliente");

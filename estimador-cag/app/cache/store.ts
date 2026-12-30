@@ -176,7 +176,11 @@ export async function connectRedisStore(url: string, namespace = "estimador"): P
     async add(bucket, vector, value, ttlSeconds) {
       checkBucket(bucket);
       const key = `${await index(vector.length)}:${randomUUID()}`;
-      await client.multi().hSet(key, { bucket, value, embedding: toBlob(vector) }).expire(key, ttlSeconds).exec();
+      await client
+        .multi()
+        .hSet(key, { bucket, value, embedding: toBlob(vector) })
+        .expire(key, ttlSeconds)
+        .exec();
     },
 
     close: () => client.close(),

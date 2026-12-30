@@ -57,7 +57,16 @@ test("un dry-run deja una fila por turno con todo turn_observed, un JSONL con ca
 
   const markdown = buildReport({ rows, calls: report.calls, predictions: "| id | predicción |\n| --- | --- |\n| P1 | el coste se duplica |\n" });
   assert.match(markdown, /DRY-RUN/);
-  for (const section of ["Resumen por escenario y adjunto", "Curva 1", "Curva 2", "Curva 3", "Ráfagas", "Codos", "Cuántas repeticiones", "Conciliación de costes"]) {
+  for (const section of [
+    "Resumen por escenario y adjunto",
+    "Curva 1",
+    "Curva 2",
+    "Curva 3",
+    "Ráfagas",
+    "Codos",
+    "Cuántas repeticiones",
+    "Conciliación de costes",
+  ]) {
     assert.ok(markdown.includes(`## ${section}`), section);
   }
   assert.match(markdown, /\| P1 \| el coste se duplica \|/);
@@ -79,7 +88,8 @@ test("--max-usd corta el run en cuanto el coste informado llega al tope, y sin -
 });
 
 test("el orden del plan es aleatorio pero reproducible con la semilla", () => {
-  const order = (seed: number) => plan({ ...OPTIONS, seed }).map((unit) => (unit.kind === "session" ? `${unit.scenario.id}/${unit.n}/${unit.kb}` : `burst/${unit.concurrency}`));
+  const order = (seed: number) =>
+    plan({ ...OPTIONS, seed }).map((unit) => (unit.kind === "session" ? `${unit.scenario.id}/${unit.n}/${unit.kb}` : `burst/${unit.concurrency}`));
   assert.deepEqual(order(7), order(7));
   assert.notDeepEqual(order(7), order(8));
 });

@@ -25,12 +25,16 @@ test("accept con issues vacío es válido; reject sin issues, no", () => {
 });
 
 test("needs_iteration exige un issue critical o major: con solo minors no valida", () => {
-  const parse = (severity: "critical" | "major" | "minor") => CriticFeedback.safeParse({ verdict: "needs_iteration", issues: [issue(severity)], confidence_in_review: 70 });
+  const parse = (severity: "critical" | "major" | "minor") =>
+    CriticFeedback.safeParse({ verdict: "needs_iteration", issues: [issue(severity)], confidence_in_review: 70 });
   assert.ok(parse("critical").success);
   assert.ok(parse("major").success);
   const minor = parse("minor");
   assert.ok(!minor.success);
-  assert.deepEqual(minor.error.issues.map(({ path }) => path), [["verdict"]]);
+  assert.deepEqual(
+    minor.error.issues.map(({ path }) => path),
+    [["verdict"]],
+  );
 });
 
 test("el prompt del Critic lleva la transcripción literal, lo que se sabe del proyecto, el tier, el detalle y cada fase con su índice", () => {
@@ -62,13 +66,19 @@ const FINGERPRINT_RESULT: EstimationResult = {
 
 test("las versiones publicadas del Critic no han cambiado, y v2 ya no revisa las sumas", () => {
   const render = (version: string) =>
-    renderCriticPrompt({ transcript: "CRM para el equipo comercial", metadata: EMPTY_METADATA, tier: "default", detail_level: "medium", result: FINGERPRINT_RESULT }, version);
+    renderCriticPrompt(
+      { transcript: "CRM para el equipo comercial", metadata: EMPTY_METADATA, tier: "default", detail_level: "medium", result: FINGERPRINT_RESULT },
+      version,
+    );
   for (const [version, expected] of Object.entries(CRITIC_PUBLISHED)) {
     assert.equal(render(version).hash, expected, `critic/${version} está publicada: copia la carpeta a la versión siguiente y cambia esa`);
   }
   assert.match(render("v1").system, /math_error/);
   assert.doesNotMatch(render("v2").system, /math_error/);
-  assert.equal(renderCriticPrompt({ transcript: "CRM", metadata: EMPTY_METADATA, tier: "default", detail_level: "medium", result: FAKE_RESULT }).version, "critic/v2");
+  assert.equal(
+    renderCriticPrompt({ transcript: "CRM", metadata: EMPTY_METADATA, tier: "default", detail_level: "medium", result: FAKE_RESULT }).version,
+    "critic/v2",
+  );
 });
 
 const FORM = { project_type: "web_saas", detail_level: "medium", output_format: "phases_table" } as const;
@@ -76,7 +86,8 @@ const TRANSCRIPT = "Queremos estimar Nimbus, un CRM con React y Postgres para el
 
 /** Un turno con ACB contra un estimador cuyo Critic responde `critic`; devuelve el cuerpo y las llamadas de cada proveedor. */
 async function acbTurn(critic: () => string, { separateCritic = false } = {}) {
-  const respond = (format: unknown) => (format === ProjectMetadata ? JSON.stringify(EMPTY_METADATA) : format === CriticFeedback ? critic() : JSON.stringify(FAKE_RESULT));
+  const respond = (format: unknown) =>
+    format === ProjectMetadata ? JSON.stringify(EMPTY_METADATA) : format === CriticFeedback ? critic() : JSON.stringify(FAKE_RESULT);
   const provider = new RespondingProvider((_prompt, format) => respond(format));
   const criticProvider = separateCritic ? new RespondingProvider((_prompt, format) => respond(format)) : undefined;
   const settings = parseSettings({ OPENAI_API_KEY: "fake" });
@@ -100,8 +111,14 @@ test("el Critic recibe su prompt con el esquema CriticFeedback, y con CRITIC_MOD
   assert.equal(shared.body.acb.iterations[0].critic_confidence, 90);
 
   const separate = await acbTurn(accept, { separateCritic: true });
-  assert.deepEqual(separate.provider.calls.map(({ format }) => format), [SessionEstimationResult[FORM.detail_level], ProjectMetadata]);
-  assert.deepEqual(separate.criticProvider!.calls.map(({ format }) => format), [CriticFeedback]);
+  assert.deepEqual(
+    separate.provider.calls.map(({ format }) => format),
+    [SessionEstimationResult[FORM.detail_level], ProjectMetadata],
+  );
+  assert.deepEqual(
+    separate.criticProvider!.calls.map(({ format }) => format),
+    [CriticFeedback],
+  );
 });
 
 test("si el Critic falla o nunca valida, cuenta como accept con confianza 0 y el turno sale con el borrador del actor", async () => {
@@ -117,9 +134,18 @@ test("si el Critic falla o nunca valida, cuenta como accept con confianza 0 y el
 // zod ya impone las sumas de EstimationResult: un math_error del Critic solo puede ser un falso positivo, y no puede
 // llegar ni al Boss ni al usuario como salvedad.
 test("un math_error del Critic no llega al Boss ni al usuario", async () => {
-  const mathError = { category: "math_error", severity: "critical", field_path: "total_hours", description: "Las fases suman 80 h y total_hours es 80 h", suggested_fix: null };
+  const mathError = {
+    category: "math_error",
+    severity: "critical",
+    field_path: "total_hours",
+    description: "Las fases suman 80 h y total_hours es 80 h",
+    suggested_fix: null,
+  };
   const { body, provider } = await acbTurn(() => JSON.stringify({ verdict: "needs_iteration", issues: [mathError], confidence_in_review: 80 }));
-  assert.ok(provider.calls.some(({ format }) => format === CriticFeedback), "el Critic tiene que haber respondido");
+  assert.ok(
+    provider.calls.some(({ format }) => format === CriticFeedback),
+    "el Critic tiene que haber respondido",
+  );
   assert.doesNotMatch(JSON.stringify(body), /math_error/);
   assert.deepEqual(body.result, FAKE_RESULT);
 });

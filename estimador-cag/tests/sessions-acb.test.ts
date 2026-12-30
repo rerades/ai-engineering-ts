@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { parseSettings } from "../app/config.ts";
 import { createApp } from "../app/main.ts";
-import { type CriticFeedback, CriticFeedback as CriticFeedbackSchema, EstimationResult, SessionEstimationResult } from "../app/schemas.ts";
+import { type CriticFeedback, CriticFeedback as CriticFeedbackSchema, SessionEstimationResult } from "../app/schemas.ts";
 import { createEstimator } from "../app/services/llm-service.ts";
 import { type ChatPrompt } from "../app/services/providers.ts";
 import { EMPTY_METADATA, ProjectMetadata } from "../app/sessions.ts";
@@ -17,7 +17,15 @@ const TRANSCRIPT = "Queremos estimar Nimbus, un CRM con React y Postgres para el
 const ACCEPT: CriticFeedback = { verdict: "accept", issues: [], confidence_in_review: 90 };
 const MATH_ERROR: CriticFeedback = {
   verdict: "needs_iteration",
-  issues: [{ category: "unrealistic_estimate", severity: "critical", field_path: "total_cost_eur", description: "El coste se queda corto para el alcance", suggested_fix: "Revisa las horas" }],
+  issues: [
+    {
+      category: "unrealistic_estimate",
+      severity: "critical",
+      field_path: "total_cost_eur",
+      description: "El coste se queda corto para el alcance",
+      suggested_fix: "Revisa las horas",
+    },
+  ],
   confidence_in_review: 80,
 };
 
@@ -67,10 +75,15 @@ test("iterate: el segundo actor recibe el feedback en <critic_feedback>, y despu
   const { app, actorPrompts } = makeApp([MATH_ERROR, ACCEPT]);
   const body = await (await turn(app, await createSession(app))).json();
   assert.equal(body.acb.final_decision, "accept");
-  assert.deepEqual(body.acb.iterations.map(({ decision_after }: { decision_after: string }) => decision_after), ["iterate", "accept"]);
+  assert.deepEqual(
+    body.acb.iterations.map(({ decision_after }: { decision_after: string }) => decision_after),
+    ["iterate", "accept"],
+  );
   const [first, second] = actorPrompts().map(lastUser);
   assert.doesNotMatch(first!, /critic_feedback/);
-  assert.ok(second!.includes("- [critical] unrealistic_estimate en `total_cost_eur`: El coste se queda corto para el alcance (corrección sugerida: Revisa las horas)"));
+  assert.ok(
+    second!.includes("- [critical] unrealistic_estimate en `total_cost_eur`: El coste se queda corto para el alcance (corrección sugerida: Revisa las horas)"),
+  );
 });
 
 test("si el Critic nunca acepta, synthesize tras BOSS_MAX_ITERATIONS rondas: el borrador con sus salvedades y menos confianza", async () => {

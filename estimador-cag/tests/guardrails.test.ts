@@ -140,12 +140,15 @@ test("los datos personales y la injection se comprueban antes de moderar: la mod
 });
 
 test("checkInput rechaza lo que marca la moderación y dice las categorías", async () => {
-  await assert.rejects(checkInput(BASE, async () => ["violence", "harassment"]), (error: unknown) => {
-    assert.ok(error instanceof InputGuardrailViolation);
-    assert.equal(error.reason, "moderation");
-    assert.match(error.message, /violence, harassment/);
-    return true;
-  });
+  await assert.rejects(
+    checkInput(BASE, async () => ["violence", "harassment"]),
+    (error: unknown) => {
+      assert.ok(error instanceof InputGuardrailViolation);
+      assert.equal(error.reason, "moderation");
+      assert.match(error.message, /violence, harassment/);
+      return true;
+    },
+  );
 });
 
 test("si la moderación falla, la petición sigue (fail-open)", async () => {

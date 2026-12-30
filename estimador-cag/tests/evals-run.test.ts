@@ -57,12 +57,24 @@ for (const mode of ["actor", "acb"] satisfies Mode[]) {
   test(`${mode}: cada caso es una fila con las tres métricas; pasa el que cuadra y falla el que no`, async () => {
     const { request } = inProcess();
     const rows: string[] = [];
-    const report = await runEval({ request, cases: byId(["case-001-web-saas-crm", "case-002-mobile-loyalty"]), mode, onRow: (row) => rows.push(formatRow(row)) });
+    const report = await runEval({
+      request,
+      cases: byId(["case-001-web-saas-crm", "case-002-mobile-loyalty"]),
+      mode,
+      onRow: (row) => rows.push(formatRow(row)),
+    });
 
     assert.deepEqual([report.mode, report.cases_total, report.cases_passing], [mode, 2, 1]);
     const [crm, mobile] = report.rows;
     assert.ok(crm && "metrics" in crm && mobile && "metrics" in mobile);
-    assert.deepEqual(crm.metrics.map(({ name, passed }) => [name, passed]), [["schema_adherence", true], ["cost_bounds", true], ["content_recall", true]]);
+    assert.deepEqual(
+      crm.metrics.map(({ name, passed }) => [name, passed]),
+      [
+        ["schema_adherence", true],
+        ["cost_bounds", true],
+        ["content_recall", true],
+      ],
+    );
     assert.equal(crm.prompt_version, "v8");
     assert.equal(crm.acb_final_decision, mode === "acb" ? "accept" : null);
     assert.equal(mobile.passed, false);
@@ -80,7 +92,10 @@ test("con judge, llm_judge va detrás de las deterministas y cuenta para pasar e
   const report = await runEval({ request, cases: byId(["case-001-web-saas-crm"]), mode: "actor", judge });
   const [row] = report.rows;
   assert.ok(row && "metrics" in row);
-  assert.deepEqual(row.metrics.map(({ name }) => name), ["schema_adherence", "cost_bounds", "content_recall", "llm_judge"]);
+  assert.deepEqual(
+    row.metrics.map(({ name }) => name),
+    ["schema_adherence", "cost_bounds", "content_recall", "llm_judge"],
+  );
   assert.equal(row.passed, false);
   assert.match(formatSummary(report), /llm_judge: 0\/1$/);
 });
@@ -97,8 +112,12 @@ test("un caso fuera de alcance que rechazan los guardarraíles cuenta como acier
 
 test("un caso que falla es una fila con error y la tanda sigue", async () => {
   const { request } = inProcess();
-  const failing = async (path: string, init?: RequestInit) => (path.endsWith("/estimate") ? new Response(JSON.stringify({ detail: "boom" }), { status: 502 }) : request(path, init));
+  const failing = async (path: string, init?: RequestInit) =>
+    path.endsWith("/estimate") ? new Response(JSON.stringify({ detail: "boom" }), { status: 502 }) : request(path, init);
   const report = await runEval({ request: failing, cases: byId(["case-001-web-saas-crm", "case-002-mobile-loyalty"]), mode: "actor" });
-  assert.deepEqual(report.rows.map((row) => ("error" in row ? row.error : "ok")), ['HTTP 502: {"detail":"boom"}', 'HTTP 502: {"detail":"boom"}']);
+  assert.deepEqual(
+    report.rows.map((row) => ("error" in row ? row.error : "ok")),
+    ['HTTP 502: {"detail":"boom"}', 'HTTP 502: {"detail":"boom"}'],
+  );
   assert.equal(report.cases_passing, 0);
 });

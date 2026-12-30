@@ -40,7 +40,14 @@ const normalize = (word: string) => {
 };
 /** Nombres propios, productos y siglas de una transcripción: las palabras con mayúscula que no abren frase. */
 const namesIn = (transcript: string) =>
-  new Set(transcript.split(/[.!?]\s+/).flatMap((sentence) => (sentence.match(WORD) ?? []).slice(1).filter((word) => /\p{Lu}/u.test(word)).map(normalize)));
+  new Set(
+    transcript.split(/[.!?]\s+/).flatMap((sentence) =>
+      (sentence.match(WORD) ?? [])
+        .slice(1)
+        .filter((word) => /\p{Lu}/u.test(word))
+        .map(normalize),
+    ),
+  );
 
 /**
  * Qué casos golden copia cada ejemplo. Las transcripciones están en inglés y los ejemplos en español, así que una
@@ -63,7 +70,14 @@ test("ningún ejemplo de v8 es un caso del dataset golden; el control: el ejempl
 test("v8: los ejemplos van de menos de 300 h a más de 1.000, y cada uno cuadra: horas, 50 €/h, semanas por fase y duración", () => {
   const totals = examples("v8").map(({ title, text }) => {
     const phases = [...text.matchAll(/^(\d+)\. .*: (\d+) horas \(([\d.]+) €\), (\d+) personas?, (\d+) semanas?(?:, a la vez que la (\d+))?$/gm)].map(
-      ([, n, hours, cost, people, weeks, parallelTo]) => ({ n: Number(n), hours: Number(hours), cost: Number(cost!.replaceAll(".", "")), people: Number(people), weeks: Number(weeks), parallelTo }),
+      ([, n, hours, cost, people, weeks, parallelTo]) => ({
+        n: Number(n),
+        hours: Number(hours),
+        cost: Number(cost!.replaceAll(".", "")),
+        people: Number(people),
+        weeks: Number(weeks),
+        parallelTo,
+      }),
     );
     assert.equal(phases.length, text.match(/^\d+\. /gm)?.length, `${title}: cada fase con horas, personas y semanas`);
     // Dos fases a la vez cuentan una vez, la más larga: cada fase suma en la de su grupo.
@@ -77,7 +91,11 @@ test("v8: los ejemplos van de menos de 300 h a más de 1.000, y cada uno cuadra:
     const hours = phases.reduce((sum, phase) => sum + phase.hours, 0);
     const [, totalHours, totalCost] = /Total estimado: ([\d.]+) horas \(([\d.]+) €\)/.exec(text)!.map((value) => Number(value.replaceAll(".", "")));
     assert.deepEqual([totalHours, totalCost], [hours, hours * 50], `${title}: totales`);
-    assert.equal(Number(/Duración estimada: (\d+) semanas/.exec(text)![1]), [...groups.values()].reduce((sum, weeks) => sum + weeks, 0), `${title}: duración`);
+    assert.equal(
+      Number(/Duración estimada: (\d+) semanas/.exec(text)![1]),
+      [...groups.values()].reduce((sum, weeks) => sum + weeks, 0),
+      `${title}: duración`,
+    );
     return hours;
   });
   assert.ok(Math.min(...totals) < 300 && Math.max(...totals) > 1000, totals.join(", "));

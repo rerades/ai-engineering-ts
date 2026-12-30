@@ -27,10 +27,16 @@ const needle = (id: string, word: string, sentence: string, at: Needle["at"]): N
 // Cada aguja es un requisito que una estimación que leyó el anexo tiene que recoger (una fase o una tecnología):
 // una curiosidad sin efecto en el presupuesto (un horario, un proveedor) daría 0 aunque el modelo la hubiera visto.
 export const NEEDLES: readonly Needle[] = [
-  needle("needle_10", "Navision", "Requisito del anexo: la aplicación tiene que sincronizar pedidos y stock con el ERP Navision que ya usa la empresa.", { depth: 0.1 }),
+  needle("needle_10", "Navision", "Requisito del anexo: la aplicación tiene que sincronizar pedidos y stock con el ERP Navision que ya usa la empresa.", {
+    depth: 0.1,
+  }),
   needle("needle_50", "Redsys", "Requisito del anexo: los clientes pagarán las señales con tarjeta a través de la pasarela Redsys del banco.", { depth: 0.5 }),
-  needle("needle_90", "Signaturit", "Requisito del anexo: los presupuestos aceptados se firman con firma electrónica de Signaturit dentro de la app.", { depth: 0.9 }),
-  needle("needle_past_cap", "Verifactu", "Requisito del anexo: todas las facturas tienen que emitirse en el formato Verifactu de la Agencia Tributaria.", { char: CAP + 100 }),
+  needle("needle_90", "Signaturit", "Requisito del anexo: los presupuestos aceptados se firman con firma electrónica de Signaturit dentro de la app.", {
+    depth: 0.9,
+  }),
+  needle("needle_past_cap", "Verifactu", "Requisito del anexo: todas las facturas tienen que emitirse en el formato Verifactu de la Agencia Tributaria.", {
+    char: CAP + 100,
+  }),
 ];
 
 /** Los párrafos de las diez transcripciones, en orden: la prosa de relleno. */

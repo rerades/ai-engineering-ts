@@ -46,7 +46,10 @@ const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(fileURLToPath
 function render(dir: string, version: string, context: object): RenderedPrompt {
   const renderOne = (template: string) => env.render(`${dir}/${template}`, context).trim();
   const [system, user] = [renderOne("system.j2"), renderOne("user.j2")];
-  const hash = createHash("sha256").update(JSON.stringify([system, user])).digest("hex").slice(0, 16);
+  const hash = createHash("sha256")
+    .update(JSON.stringify([system, user]))
+    .digest("hex")
+    .slice(0, 16);
   log("info", "prompt_rendered", { prompt_version: version, prompt_hash: hash, system_chars: system.length, user_chars: user.length });
   return { version, system, user, hash };
 }
