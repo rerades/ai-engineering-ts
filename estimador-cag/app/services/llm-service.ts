@@ -7,6 +7,7 @@ import type { Settings } from "../config.ts";
 import { checkInput, type Moderate } from "../guardrails/input.ts";
 import { enforceScope } from "../guardrails/output.ts";
 import { errorMessage, log } from "../log.ts";
+import { type CallRole, observeTurn, recordCall, withoutWire } from "../observe.ts";
 import type { z } from "zod";
 
 import {
@@ -19,7 +20,7 @@ import {
   SESSION_PROMPT_VERSION,
 } from "../prompts/loader.ts";
 import { type BossTrace, type CacheKind, CriticFeedback, EstimationResult, type EstimationRequest, LOW_CONFIDENCE_THRESHOLD, SessionEstimationResult } from "../schemas.ts";
-import { ConversationSummary, detectAnchors, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
+import { ConversationSummary, detectAnchors, EMPTY_METADATA, isEmpty, mergeMetadata, ProjectMetadata, resolveTier, type Session, type Tier, type Turn } from "../sessions.ts";
 import { type Actor, runBoss } from "./boss.ts";
 import type { ChatPrompt, Completion, Provider } from "./providers.ts";
 import { type StructuredEvent, StructuredOutputError, streamStructured } from "./structured.ts";
@@ -140,8 +141,12 @@ export function createEstimator({
 
   const elapsedMs = (started: number) => Math.round(performance.now() - started);
 
-  /** streamStructured con un llm_call en el log por intento, válido o no (todos se pagan); `context` va en cada línea. */
+  /**
+   * streamStructured con un llm_call en el log y un CallRecord en el turno (app/observe.ts) por intento, válido o no
+   * (todos se pagan); `context` va en cada línea.
+   */
   async function* structuredCall<T>(
+    role: CallRole,
     chat: ChatPrompt,
     schema: z.ZodType<T>,
     maxAttempts: number,
@@ -149,7 +154,17 @@ export function createEstimator({
     using = provider,
   ): AsyncGenerator<StructuredEvent<T>> {
     const started = performance.now();
-    const logAttempt = (attempt: number, valid: boolean, completion: Completion, errors?: string[]) =>
+    const logAttempt = (attempt: number, valid: boolean, completion: Completion, errors?: string[]) => {
+      recordCall({
+        role,
+        attempt,
+        provider: completion.provider,
+        model: completion.model,
+        prompt_tokens: completion.inputTokens,
+        completion_tokens: completion.outputTokens,
+        cost_usd: completion.costUsd,
+        ...withoutWire(completion.wire),
+      });
       log("info", "llm_call", {
         ...context,
         attempt,
@@ -163,6 +178,7 @@ export function createEstimator({
         cache_hit: false,
         ...(errors && { errors }), // por qué no validó: cada reintento se paga
       });
+    };
     try {
       for await (const event of streamStructured(using, chat, schema, maxAttempts)) {
         if (event.kind === "retry") logAttempt(event.attempt, false, event.completion, event.errors);
@@ -247,7 +263,7 @@ export function createEstimator({
     }
 
     const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
-    for await (const event of structuredCall(chat, EstimationResult, settings.structuredMaxAttempts, context)) {
+    for await (const event of structuredCall("estimator", chat, EstimationResult, settings.structuredMaxAttempts, context)) {
       if (event.kind === "partial") {
         yield { kind: "partial", value: hideOutOfScopeBudget(event.value) };
       } else if (event.kind === "retry") {
@@ -267,7 +283,7 @@ export function createEstimator({
     const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
     const context = { session_id: session.id, prompt_version: prompt.version, prompt_hash: prompt.hash };
     try {
-      const merged = mergeMetadata(previous, await finalValue(structuredCall(chat, ProjectMetadata, METADATA_MAX_ATTEMPTS, context)));
+      const merged = mergeMetadata(previous, await finalValue(structuredCall("metadata", chat, ProjectMetadata, METADATA_MAX_ATTEMPTS, context)));
       log("info", "metadata_updated", { session_id: session.id, ...merged });
       return merged;
     } catch (error) {
@@ -286,7 +302,7 @@ export function createEstimator({
     const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
     const context = { session_id: session.id, prompt_version: prompt.version, prompt_hash: prompt.hash, evicted_turns: evicted.length };
     try {
-      const { summary } = await finalValue(structuredCall(chat, ConversationSummary, SUMMARY_MAX_ATTEMPTS, context));
+      const { summary } = await finalValue(structuredCall("summarizer", chat, ConversationSummary, SUMMARY_MAX_ATTEMPTS, context));
       log("info", "summary_updated", { ...context, previous_chars: previous?.length ?? 0, summary_chars: summary.length });
       return summary;
     } catch (error) {
@@ -303,10 +319,13 @@ export function createEstimator({
     const description = appendAttachments(transcript, attachments);
     await checkInput(description, moderate, settings.guardrailsLogOnly);
     const { history } = session;
+    // window_only (brazo de control): el modelo no ve la memoria, aunque se siga calculando.
+    const ablated = settings.memoryAblation === "window_only";
+    const metadata = ablated ? EMPTY_METADATA : session.metadata;
     // Con los metadatos de antes del turno: los de este aún no se han extraído.
-    const tier = resolveTier(description, session.metadata, override);
+    const tier = resolveTier(description, metadata, override);
     const render = (feedback: CriticFeedback | null = null) =>
-      renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, session.metadata, history.summary, tier.tier, feedback);
+      renderEstimationPrompt({ ...form, description }, SESSION_PROMPT_VERSION, metadata, ablated ? null : history.summary, tier.tier, feedback);
     const prompt = render();
     const context = {
       tier: tier.tier,
@@ -350,7 +369,7 @@ export function createEstimator({
     const chat = { system: prompt.system, messages: [{ role: "user" as const, content: prompt.user }] };
     const criticContext = { ...context, prompt_version: prompt.version, prompt_hash: prompt.hash, acb_role: "critic" };
     try {
-      const feedback = await finalValue(structuredCall(chat, CriticFeedback, CRITIC_MAX_ATTEMPTS, criticContext, criticProvider));
+      const feedback = await finalValue(structuredCall("critic", chat, CriticFeedback, CRITIC_MAX_ATTEMPTS, criticContext, criticProvider));
       const { verdict, issues, confidence_in_review: confidence } = feedback;
       log("info", "critic_completed", { session_id: context.session_id, verdict, issue_count: issues.length, confidence });
       return feedback;
@@ -375,58 +394,61 @@ export function createEstimator({
 
     // ponytail: dos turnos a la vez en la misma sesión leen el mismo historial y se pisan al guardar; el cliente
     // no deja enviar otro hasta que llega la respuesta. Serializar por sesión si hay otros clientes.
-    async estimateTurn(session, turn) {
-      const started = await startTurn(session, turn);
-      const { prompt, context, tier } = started;
-      const { history } = session;
-      // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
-      // que la respuesta solo depende del formulario y del tier, y puede salir de las cachés. Con la versión de las
-      // sesiones en el bucket no se mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos y el tier van
-      // al bucket, como los proyectos de referencia. Desde el segundo turno la respuesta depende de la conversación: sin
-      // caché. Una ventana vacía basta: la ventana nunca se vacía, así que tampoco hay anclados ni resumen.
-      const firstTurn = history.turns.length === 0 && isEmpty(session.metadata);
-      const cache = firstTurn
-        ? await lookupCaches(prompt, { text: turn.transcript, form: started.form, extra: { attachments: turn.attachments, tier: tier.tier } }, context)
-        : undefined;
+    // observeTurn: cada turno con su propio ámbito de llamadas y un turn_observed al acabar.
+    estimateTurn: (session, turn) =>
+      observeTurn(session, turn, async () => {
+        const started = await startTurn(session, turn);
+        const { prompt, context, tier } = started;
+        const { history } = session;
+        // Sin historial ni metadatos, el modelo recibiría lo mismo que con /estimate (system y un solo user), así
+        // que la respuesta solo depende del formulario y del tier, y puede salir de las cachés. Con la versión de las
+        // sesiones en el bucket no se mezcla con /estimate (v3). Se embebe la transcripción; los adjuntos y el tier van
+        // al bucket, como los proyectos de referencia. Desde el segundo turno la respuesta depende de la conversación: sin
+        // caché. Una ventana vacía basta: la ventana nunca se vacía, así que tampoco hay anclados ni resumen.
+        const firstTurn = history.turns.length === 0 && isEmpty(session.metadata);
+        const cache = firstTurn
+          ? await lookupCaches(prompt, { text: turn.transcript, form: started.form, extra: { attachments: turn.attachments, tier: tier.tier } }, context)
+          : undefined;
 
-      let result: EstimationResult;
-      let cached: CacheKind | null = null;
-      if (cache?.hit) {
-        ({ result, kind: cached } = cache.hit);
-      } else {
-        const chat = history.toChatPrompt(prompt.system, prompt.user);
-        result = enforceScope(await finalValue(structuredCall(chat, started.schema, settings.structuredMaxAttempts, context)));
-        await cache?.save(result);
-      }
-      // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
-      await finishTurn(session, started, result);
-      return { result, promptVersion: prompt.version, cached };
-    },
+        let result: EstimationResult;
+        let cached: CacheKind | null = null;
+        if (cache?.hit) {
+          ({ result, kind: cached } = cache.hit);
+        } else {
+          const chat = history.toChatPrompt(prompt.system, prompt.user, settings.memoryAblation !== "window_only");
+          result = enforceScope(await finalValue(structuredCall("estimator", chat, started.schema, settings.structuredMaxAttempts, context)));
+          await cache?.save(result);
+        }
+        // Lo que salió de la caché también es la respuesta de esta conversación: entra al historial y a los metadatos.
+        await finishTurn(session, started, result);
+        return { result, promptVersion: prompt.version, cached };
+      }),
 
-    async estimateTurnWithAcb(session, turn) {
-      const started = await startTurn(session, turn);
-      const { context, description, form, tier } = started;
-      log("info", "acb_turn", { ...context, transcript_chars: description.length, max_iterations: settings.bossMaxIterations });
-      const actor: Actor = async (feedback) => {
-        const prompt = feedback ? started.render(feedback) : started.prompt;
-        const chat = session.history.toChatPrompt(prompt.system, prompt.user);
-        const actorContext = { ...context, prompt_hash: prompt.hash, acb_role: "actor" };
-        const draft = enforceScope(await finalValue(structuredCall(chat, started.schema, settings.structuredMaxAttempts, actorContext)));
-        log("info", "acb_actor_draft", {
-          session_id: session.id,
-          with_critic_feedback: feedback !== null,
-          issues_in_feedback: feedback?.issues.length ?? 0,
-          confidence_pct: draft.confidence_pct,
-          total_cost_eur: draft.total_cost_eur,
-        });
-        return draft;
-      };
-      const critic = (draft: EstimationResult) =>
-        critique(context, { transcript: description, metadata: session.metadata, tier: tier.tier, detail_level: form.detail_level, result: draft });
-      const { result, trace } = await runBoss(actor, critic, settings.bossMaxIterations);
-      await finishTurn(session, started, result);
-      return { result, promptVersion: started.prompt.version, cached: null, acb: trace };
-    },
+    estimateTurnWithAcb: (session, turn) =>
+      observeTurn(session, turn, async () => {
+        const started = await startTurn(session, turn);
+        const { context, description, form, tier } = started;
+        log("info", "acb_turn", { ...context, transcript_chars: description.length, max_iterations: settings.bossMaxIterations });
+        const actor: Actor = async (feedback) => {
+          const prompt = feedback ? started.render(feedback) : started.prompt;
+          const chat = session.history.toChatPrompt(prompt.system, prompt.user, settings.memoryAblation !== "window_only");
+          const actorContext = { ...context, prompt_hash: prompt.hash, acb_role: "actor" };
+          const draft = enforceScope(await finalValue(structuredCall("estimator", chat, started.schema, settings.structuredMaxAttempts, actorContext)));
+          log("info", "acb_actor_draft", {
+            session_id: session.id,
+            with_critic_feedback: feedback !== null,
+            issues_in_feedback: feedback?.issues.length ?? 0,
+            confidence_pct: draft.confidence_pct,
+            total_cost_eur: draft.total_cost_eur,
+          });
+          return draft;
+        };
+        const critic = (draft: EstimationResult) =>
+          critique(context, { transcript: description, metadata: session.metadata, tier: tier.tier, detail_level: form.detail_level, result: draft });
+        const { result, trace } = await runBoss(actor, critic, settings.bossMaxIterations);
+        await finishTurn(session, started, result);
+        return { result, promptVersion: started.prompt.version, cached: null, acb: trace };
+      }),
 
     async generateEstimation(request, version) {
       for await (const item of streamEstimation(request, version)) if (item.kind === "done") return item.estimation;

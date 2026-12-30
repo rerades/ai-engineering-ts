@@ -11,6 +11,7 @@ import { AttachmentExtractionError, extractText, UnsupportedAttachmentError } fr
 import type { Settings } from "../config.ts";
 import { InputGuardrailViolation } from "../guardrails/input.ts";
 import { log } from "../log.ts";
+import { TurnObserved } from "../observe.ts";
 import { AcbResponse, DetailLevel, EstimationResponse, OutputFormat, ProjectType } from "../schemas.ts";
 import type { Estimator, SessionTurn } from "../services/llm-service.ts";
 import { AnchorRule, ProjectMetadata, type SessionStore, Tier, TierRule } from "../sessions.ts";
@@ -27,11 +28,14 @@ export const SessionState = z
     turns: z.number().int().openapi({ description: "Turnos en la ventana del historial: los que verá el modelo en el siguiente" }),
     max_turns: z.number().int().openapi({ description: "SESSION_MAX_TURNS: a partir de ahí los más antiguos salen de la ventana" }),
     summary: z.string().nullable().openapi({ description: "Resumen acumulado de los turnos normales que salieron de la ventana; null hasta que sale el primero" }),
-    anchors: z.array(z.object({ rules: z.array(AnchorRule) })).openapi({
-      description: "Los turnos anclados que ya salieron de la ventana, en orden, con las reglas que los anclaron: siguen literales en el prompt",
+    anchors: z.array(z.object({ rules: z.array(AnchorRule), transcript: z.string() })).openapi({
+      description:
+        "Los turnos anclados que ya salieron de la ventana, en orden, con las reglas que los anclaron y lo que escribió el cliente " +
+        "(con sus adjuntos): siguen literales en el prompt",
     }),
     last_resolved_tier: Tier.nullable().openapi({ description: "El tier del último turno; null hasta el primero" }),
     last_tier_rule: TierRule.nullable().openapi({ description: "La regla que decidió ese tier (explicit_override si lo eligió quien llama)" }),
+    last_turn_observed: TurnObserved.nullable().openapi({ description: "Lo que costó y tardó el último turno, llamada a llamada; null hasta el primero" }),
   })
   .openapi("SessionState");
 export type SessionState = z.infer<typeof SessionState>;
@@ -173,7 +177,7 @@ export function sessionsRouter({
     .openapi(getSessionRoute, (c) => {
       const session = store.get(c.req.valid("param").session_id);
       if (!session) return c.json({ detail: "La sesión no existe" }, 404);
-      const { id, metadata, history, tier } = session;
+      const { id, metadata, history, tier, lastObserved } = session;
       return c.json(
         {
           session_id: id,
@@ -181,9 +185,10 @@ export function sessionsRouter({
           turns: history.turns.length,
           max_turns: history.maxTurns,
           summary: history.summary,
-          anchors: history.anchors.map(({ anchor }) => ({ rules: [...anchor] })),
+          anchors: history.anchors.map(({ anchor, transcript }) => ({ rules: [...anchor], transcript })),
           last_resolved_tier: tier?.tier ?? null,
           last_tier_rule: tier?.rule ?? null,
+          last_turn_observed: lastObserved,
         },
         200,
       );

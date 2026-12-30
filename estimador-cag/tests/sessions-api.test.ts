@@ -99,7 +99,16 @@ test("dos turnos enlazados: project_metadata crece tras cada uno y el segundo sy
     ),
   );
   const id = await createSession(app);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 0, max_turns: 6, summary: null, anchors: [], ...NO_TIER });
+  assert.deepEqual(await state(app, id), {
+    session_id: id,
+    project_metadata: EMPTY_METADATA,
+    turns: 0,
+    max_turns: 6,
+    summary: null,
+    anchors: [],
+    ...NO_TIER,
+    last_turn_observed: null,
+  });
 
   const first = await turn(app, id, "Proyecto Faro: una app en React Native con Firebase para reservar amarres");
   assert.equal(first.status, 200);
@@ -207,7 +216,10 @@ test("un turno anclado sale de la ventana y sigue literal; los demás se resumen
     ["", "", "", "T1", "T1", "T1 T3", "T1 T3 T4", "T1 T3 T4 T5"],
   );
   const { turns, summary, anchors } = await state(app, id);
-  assert.deepEqual({ turns, summary, anchors }, { turns: 2, summary: "T1 T3 T4 T5 T6", anchors: [{ rules: ["nda", "budget_locked"] }] });
+  assert.deepEqual(
+    { turns, summary, anchors },
+    { turns: 2, summary: "T1 T3 T4 T5 T6", anchors: [{ rules: ["nda", "budget_locked"], transcript: transcript(2) }] },
+  );
 });
 
 test("si el resumidor falla, el turno responde igual, el resumen anterior se queda y el detalle de esos turnos se pierde", async () => {
@@ -229,7 +241,17 @@ test("si el extractor de metadatos falla, el turno responde igual y project_meta
   const id = await createSession(app);
   const response = await turn(app, id, "Proyecto Faro: una app para reservar amarres");
   assert.equal(response.status, 200);
-  assert.deepEqual(await state(app, id), { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6, summary: null, anchors: [], ...DEFAULT_TIER });
+  const { last_turn_observed: observed, ...rest } = await state(app, id);
+  assert.deepEqual(rest, { session_id: id, project_metadata: EMPTY_METADATA, turns: 1, max_turns: 6, summary: null, anchors: [], ...DEFAULT_TIER });
+  // Los dos intentos del extractor que no validaron también se pagaron.
+  assert.deepEqual(
+    observed.calls.map(({ role, attempt }: { role: string; attempt: number }) => [role, attempt]),
+    [
+      ["estimator", 1],
+      ["metadata", 1],
+      ["metadata", 2],
+    ],
+  );
 });
 
 test("una sesión que no existe es un 404, también al estimar", async () => {
@@ -307,7 +329,9 @@ test("el primer turno de una sesión puede salir de la caché exacta o de la sem
   assert.equal((await (await turn(app, semantic, FIRST_PARAPHRASE)).json()).cached, "semantic");
   assert.equal(estimations().length, 1);
   // Lo que salió de la caché es la respuesta de esa conversación: está en su historial y el extractor la leyó.
-  assert.deepEqual(await state(app, semantic), {
+  const { last_turn_observed: observed, ...rest } = await state(app, semantic);
+  assert.equal(observed.cache_hit_kind, "semantic");
+  assert.deepEqual(rest, {
     session_id: semantic,
     project_metadata: { ...EMPTY_METADATA, project_name: "Club náutico" },
     turns: 1,

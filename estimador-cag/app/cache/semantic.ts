@@ -15,6 +15,7 @@ import OpenAI from "openai";
 import { z } from "zod";
 
 import { errorMessage, log } from "../log.ts";
+import { recordCall, startWire } from "../observe.ts";
 import type { Neighbor, Store } from "./store.ts";
 
 export type Embed = (text: string) => Promise<number[]>;
@@ -99,7 +100,7 @@ const OpenRouterUsage = z.object({ prompt_tokens: z.number(), cost: z.number().o
 
 /**
  * Embeddings con el SDK de OpenAI contra OPENAI_BASE_URL (OpenRouter). Deja un `embedding` en el log con
- * tokens, coste y latencia: cada búsqueda lo paga, acierte o no.
+ * tokens, coste y latencia, y un CallRecord en el turno: cada búsqueda lo paga, acierte o no.
  */
 export function openAIEmbeddings({ apiKey, baseURL, model }: { apiKey: string; baseURL: string; model: string }): Embed {
   // Un embedding tarda 50-300 ms; si tarda segundos, mejor un fallo de caché que una petición esperando.
@@ -107,10 +108,21 @@ export function openAIEmbeddings({ apiKey, baseURL, model }: { apiKey: string; b
   const client = new OpenAI({ apiKey, baseURL, timeout: timeoutMs, maxRetries: 0 });
   return async (text) => {
     const started = performance.now();
-    const response = await client.embeddings.create({ model, input: text });
+    const wire = startWire(text);
+    const { data: response, response: http } = await client.embeddings.create({ model, input: text }).withResponse();
+    const usage = OpenRouterUsage.safeParse(response.usage);
+    recordCall({
+      role: "embedding",
+      attempt: 1,
+      provider: "openai",
+      model,
+      prompt_tokens: usage.success ? usage.data.prompt_tokens : null,
+      completion_tokens: null,
+      cost_usd: usage.success ? (usage.data.cost ?? null) : null,
+      ...wire(http, response.usage, null),
+    });
     const vector = response.data[0]?.embedding;
     if (!vector) throw new Error(`${model} no devolvió ningún embedding`);
-    const usage = OpenRouterUsage.safeParse(response.usage);
     log("info", "embedding", {
       model,
       dimensions: vector.length,

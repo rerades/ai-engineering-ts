@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "@hono/zod-openapi";
 
+import type { TurnObserved } from "./observe.ts";
 import type { EstimationResult } from "./schemas.ts";
 import type { ChatPrompt } from "./services/providers.ts";
 
@@ -200,11 +201,11 @@ export class ConversationHistory {
    * Lo que recibe el proveedor: el system, los turnos anclados, los de la ventana y el mensaje actual. Todo son
    * parejas user/assistant, así que los roles alternan. El resumen no va aquí: va en el system (prompt v5 y siguientes).
    */
-  toChatPrompt(system: string, user: string): ChatPrompt {
+  toChatPrompt(system: string, user: string, withAnchors = true): ChatPrompt {
     return {
       system,
       messages: [
-        ...[...this.#anchors, ...this.#turns].flatMap(({ user, result }) => [
+        ...[...(withAnchors ? this.#anchors : []), ...this.#turns].flatMap(({ user, result }) => [
           { role: "user" as const, content: user },
           { role: "assistant" as const, content: JSON.stringify(result) },
         ]),
@@ -214,8 +215,17 @@ export class ConversationHistory {
   }
 }
 
-/** `tier`: el que se resolvió en el último turno y la regla que lo decidió; null hasta el primero. */
-export type Session = { readonly id: string; readonly history: ConversationHistory; metadata: ProjectMetadata; tier: TierResolution | null };
+/**
+ * `tier`: el que se resolvió en el último turno y la regla que lo decidió; null hasta el primero. `lastObserved`: lo
+ * que costó y tardó el último turno, con cada llamada (app/observe.ts); null hasta el primero.
+ */
+export type Session = {
+  readonly id: string;
+  readonly history: ConversationHistory;
+  metadata: ProjectMetadata;
+  tier: TierResolution | null;
+  lastObserved: TurnObserved | null;
+};
 
 /**
  * Las sesiones viven en la memoria del proceso: se pierden al reiniciar y, con varios procesos, cada uno
@@ -232,7 +242,7 @@ export class SessionStore {
   }
 
   create(): Session {
-    const session: Session = { id: randomUUID(), history: new ConversationHistory(this.#maxTurns), metadata: EMPTY_METADATA, tier: null };
+    const session: Session = { id: randomUUID(), history: new ConversationHistory(this.#maxTurns), metadata: EMPTY_METADATA, tier: null, lastObserved: null };
     this.#sessions.set(session.id, session);
     return session;
   }

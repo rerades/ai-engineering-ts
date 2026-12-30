@@ -41,6 +41,9 @@ const EnvSchema = z
     SESSION_MAX_TURNS: z.coerce.number().int().min(1).default(6),
     // Caracteres que entran al prompt de cada adjunto; el resto se corta.
     MAX_ATTACHMENT_CHARS: z.coerce.number().int().min(1).default(20_000),
+    // Brazo de control del stress test: window_only esconde al modelo metadatos, resumen y anclados (se siguen
+    // calculando). Solo para medir cuánto aporta la memoria; en producción, none.
+    MEMORY_ABLATION: z.enum(["none", "window_only"]).default("none"),
     MAX_UPLOAD_MB: z.coerce.number().positive().default(10), // tamaño máximo de un turno con adjuntos (413)
     // Actor-Critic-Boss: el modelo del Critic, con el mismo proveedor que LLM_MODEL (vacío = LLM_MODEL), y cuántas
     // rondas actor + critic puede hacer el Boss. Tres: un borrador y dos reintentos dirigidos; con dos, el actor
@@ -87,6 +90,7 @@ const EnvSchema = z
       port: env.PORT,
       sessionMaxTurns: env.SESSION_MAX_TURNS,
       maxAttachmentChars: env.MAX_ATTACHMENT_CHARS,
+      memoryAblation: env.MEMORY_ABLATION,
       maxUploadBytes: env.MAX_UPLOAD_MB * 1024 * 1024,
       criticModel: env.CRITIC_MODEL ?? env.LLM_MODEL,
       bossMaxIterations: env.BOSS_MAX_ITERATIONS,
