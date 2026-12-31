@@ -87,6 +87,8 @@
   .bar { display: grid; grid-template-columns: 4.5rem 1fr 3.2rem; gap: .7rem; align-items: center; margin: .35rem 0; font-variant-numeric: tabular-nums; }
   .bar i { display: block; height: 1.1rem; background: var(--deep); min-width: 1px; }
   .bar span:last-child { text-align: right; }
+  .bar.wide { grid-template-columns: 10rem 1fr 3.2rem; }
+  .bar i.stored { background: var(--line); }
   #bars { margin: .8rem 0 1rem; }
   #samples { min-height: 1.7em; margin-bottom: 0; font-variant-numeric: tabular-nums; }
 
@@ -153,6 +155,7 @@
   <a href="#s3">3. Wrapper</a>
   <a href="#s4">4. Prompts</a>
   <a href="#s5">5. Memoria</a>
+  <a href="#s6">6. Stress test</a>
 </div></nav>
 
 <main class="wrap">
@@ -835,6 +838,111 @@ Sincronizar socios y cuotas con SAP Business One…
   </div>
   <aside class="map" data-session="5"></aside>
 </div></section>
+
+<section id="s6"><div class="cols">
+  <div>
+    <p class="date">Sesión 6, ejercicio del stress test hecho: 400 sesiones reales con gpt-4o-mini, unos 6 USD, sin tocar ninguna constante</p>
+    <h2>Antes de cambiar de arquitectura, se mide dónde rompe la que hay</h2>
+    <p class="lead">El siguiente módulo es RAG. Antes de construirlo hace falta saber qué problema tiene que resolver. Esta sesión no mejora el estimador: lo somete a conversaciones largas, adjuntos grandes y ráfagas, y apunta en qué punto deja de funcionar y por qué.</p>
+
+    <h3>Cada turno deja constancia de cada llamada</h3>
+    <p>Un turno de sesión no es una llamada: es la estimación, sus reintentos de esquema, la extracción de memoria, a veces el resumen, el Critic y los embeddings de la caché semántica. Para medirlo, cada una de esas peticiones deja un <code>CallRecord</code>: rol, intento, estado HTTP, latencia, tokens (también los cacheados), el coste que informa el proveedor, las cabeceras de rate limit, el <code>usage</code> sin tocar y un hash de lo que se envió.</p>
+    <p>Los registros se guardan en un <code>AsyncLocalStorage</code> que se abre al empezar el turno. Es la forma de Node de tener un contexto por petición sin pasarlo por parámetro: en una ráfaga de 16 turnos a la vez, cada uno tiene su lista y no se mezclan. Al terminar, también si falla, el turno suma sus llamadas en un <code>TurnObserved</code> que va al log como <code>turn_observed</code> y a <code>GET /sessions/{id}</code> como <code>last_turn_observed</code>.</p>
+    <figure>
+      <figcaption>La idea de <a href="https://github.com/rerades/ai-engineering-ts/blob/658f597/estimador-cag/app/observe.ts"><code>observe.ts</code></a>, simplificada</figcaption>
+<pre><code>const turnCalls = new AsyncLocalStorage&lt;CallRecord[]&gt;();
+
+// observeTurn, desde el estimador: todo lo que pase dentro cuenta para este turno
+const estimation = await turnCalls.run(calls, run);
+
+// recordCall, después de cada petición HTTP
+turnCalls.getStore()?.push(call);</code></pre>
+    </figure>
+    <p>Para llegar al estado HTTP y a las cabeceras, los proveedores piden la respuesta cruda con <code>.withResponse()</code> del SDK. Con Anthropic se pide antes del primer evento del stream, para que un fallo HTTP siga yendo al proveedor de respaldo como antes.</p>
+
+    <h3>Cuatro conversaciones, cinco longitudes, cinco adjuntos</h3>
+    <div class="table"><table>
+      <thead><tr><th>Escenario</th><th>Qué pasa en la conversación</th></tr></thead>
+      <tbody>
+        <tr><th><code>growing</code></th><td>Cada turno añade un requisito coherente: offline, firma, multiempresa, auditoría…</td></tr>
+        <tr><th><code>pivot</code></th><td>En el turno 5 la app pasa de React Native a Flutter.</td></tr>
+        <tr><th><code>contradiction-anchored</code></th><td>30.000 € en el turno 3 y 80.000 € en el 8, con una frase que dispara el ancla <code>budget_locked</code>.</td></tr>
+        <tr><th><code>contradiction-plain</code></th><td>Los mismos importes, dichos sin ancla.</td></tr>
+      </tbody></table></div>
+    <p>Cada escenario se corta en 1, 3, 6, 10 y 20 turnos, y el último turno es una sonda que pide los hechos sin nombrar ninguno: el nombre del proyecto, la tecnología, el presupuesto vigente y todos los requisitos. Cada celda se cruza con un PDF de 0, 5, 20, 50 o 100 KB de texto, generado siempre igual, con requisitos plantados al 10, 50 y 90 % del texto y otro pasado el carácter 20.000, donde se corta el adjunto. Con 4 repeticiones son 400 sesiones, más ráfagas de 1 a 16 primeros turnos a la vez.</p>
+    <p>Gastar en esto pide frenos. Sin <code>--dry-run</code>, que usa un proveedor falso, <code>--max-usd</code> es obligatorio: el run se corta al llegar al tope o en cuanto un turno no informa su coste, porque entonces el tope no se puede vigilar. La campaña fue en nueve trozos de 1,5 USD, uno detrás de otro, porque correrlos a la vez infla la latencia que se mide.</p>
+
+    <h3>Guardado no es usado</h3>
+    <p>Hay dos preguntas distintas sobre la memoria. ¿La sesión todavía tiene el dato, en el resumen, las anclas o <code>project_metadata</code>? Eso es <code>memoryDriftMetric</code>. ¿El modelo lo usa cuando hace falta? Eso es <code>probeRecallMetric</code>, que busca los hechos en la respuesta a la sonda. Las dos son deterministas, sin LLM como juez, con un emparejador que da por iguales "30k€" y "30.000 EUR".</p>
+    <div class="try">
+      <p>Prueba: elige un escenario y mira cómo se separan las dos barras</p>
+      <label for="recallScenario">Escenario<select id="recallScenario"><option value="contradiction-anchored">contradiction-anchored</option><option value="contradiction-plain" selected>contradiction-plain</option><option value="growing">growing</option><option value="pivot">pivot</option></select></label>
+      <div id="recallBars"></div>
+      <p class="soft">Cifras de la curva 3 de <code>REPORT.md</code>, sin adjunto, n = 4 sondas por celda. En gris, guardado; en azul, usado. Con N = 3 y N = 6, "guardado" cuenta como perdidos los hechos que siguen en la ventana; fuera de ella, la sesión conserva entre el 94 % y el 100 %.</p>
+    </div>
+    <p>Con 20 turnos la sesión conserva casi todo y el modelo usa poco más de la mitad. No hay ningún error que lo avise: la estimación sale bien formada y el usuario no sabe que falta un requisito del turno 4. Para saber cuánto aporta la memoria hay un brazo de control, <code>MEMORY_ABLATION=window_only</code>, que la sigue calculando pero no se la enseña al modelo:</p>
+    <div class="table"><table>
+      <thead><tr><th>Recall usado con N = 20</th><th>Con memoria</th><th>Solo la ventana</th></tr></thead>
+      <tbody>
+        <tr><th><code>contradiction-plain</code></th><td>61 %</td><td>18 %</td></tr>
+        <tr><th><code>growing</code></th><td>66 %</td><td>43 %</td></tr>
+      </tbody></table></div>
+    <p>Con N = 6 no hay diferencia, porque todo cabe en la ventana. El resumen, las anclas y los metadatos de la sesión 5 aportan de 23 a 43 puntos, pero no evitan perder la mitad de los hechos. El ajuste de dos rectas sitúa el codo del recall usado justo en N = 6, donde la ventana empieza a expulsar turnos.</p>
+
+    <h3>Las predicciones se escriben antes de pagar</h3>
+    <p>Antes del primer euro, <code>PREDICTIONS.md</code> fijó ocho apuestas, cada una con una cifra que el CSV pudiera contradecir, en un commit propio (<code>8e80778</code>). Después no se tocan: el informe las copia junto a lo observado. Sin eso, cualquier resultado se habría leído como "lo esperado".</p>
+    <div class="table"><table>
+      <thead><tr><th>Predicción</th><th>Observado</th><th>Veredicto</th></tr></thead>
+      <tbody>
+        <tr><th>P1. El nombre del proyecto no se pierde nunca de la memoria</th><td>Guardado en el 100 % de las sondas, con cualquier N.</td><td>Acierta</td></tr>
+        <tr><th>P2. El turno 20 cuesta de 2,5 a 4 veces el primero</th><td>2,44× a 2,73×.</td><td>3 de 4</td></tr>
+        <tr><th>P3. La P95 pasa de 4 s sin adjunto y de 9 s con 100 KB</th><td>21,5 s y 19,9 s: el adjunto no hace el turno más lento.</td><td>Acierta</td></tr>
+        <tr><th>P4. React Native sigue en la memoria tras el pivote</th><td>En el 100 % de las sondas.</td><td>Acierta</td></tr>
+        <tr><th>P5. El presupuesto anclado se recuerda por encima del 90 %</th><td>Recall usado de 0,62 con ancla y 0,51 sin ella. La estimación cambia tras los 80.000 € solo en el 23 % de las sesiones.</td><td>Refutada</td></tr>
+        <tr><th>P6. Sin 429 hasta 16 a la vez</th><td>Ningún 429 ni error. P95 de 4,2 s a 5,2 s.</td><td>Acierta</td></tr>
+        <tr><th>P7. Lo usado queda 20 puntos por debajo de lo guardado</th><td>De 24 a 42 puntos.</td><td>Acierta</td></tr>
+        <tr><th>P8. El primer turno con 100 KB pasa de 0,01 USD</th><td>Máximo 0,0051 USD: el corte a 20.000 caracteres lo deja barato.</td><td>Refutada en esa parte</td></tr>
+      </tbody></table></div>
+
+    <h3>Lo que no rompe: el coste y el contexto</h3>
+    <p>El coste crece en línea recta y es barato. Ningún turno sin adjunto pasa de 0,0071 USD y la sesión más cara costó 0,059 USD, porque la ventana se para en 6 turnos y lo único que sigue creciendo es el resumen. La latencia tampoco depende de lo que entra. Sobre 4.129 llamadas de estimación, su correlación con los tokens de entrada es 0,14 y con los de salida 0,84: tarda unos 0,9 s más 9,9 ms por token que escribe. Los 15.000 tokens de un adjunto cortado no se notan.</p>
+    <p>El SLA de 4 s se incumple desde el primer turno: solo pasa entre el 0 % y el 29 % de los turnos, según la celda. No lo causa la conversación, sino la longitud de la respuesta. Los fallos duros son 7 de 3.587 turnos, todos en <code>pivot</code> y todos por agotar los seis intentos de esquema.</p>
+
+    <h3>Lo que rompe: el adjunto se lee hasta la página dos</h3>
+    <div class="table"><table>
+      <thead><tr><th>Adjunto</th><th>Requisitos que llegan a la estimación</th></tr></thead>
+      <tbody>
+        <tr><th>5 KB</th><td>El del 10 % (carácter ~500) en 23 de 80 turnos y el del 50 % (~2.600) en 26 de 80. El del 90 % (~4.800), nunca.</td></tr>
+        <tr><th>20 KB</th><td>El del 10 % (~2.000) en 15 de 80.</td></tr>
+        <tr><th>50 y 100 KB</th><td>Ninguno. Solo el del 10 % cae dentro del corte, en el carácter ~5.100 o ~10.200, y no aparece nunca.</td></tr>
+      </tbody></table></div>
+    <p>El texto entra entero hasta el corte, y aun así el modelo solo usa lo que va antes de algún punto entre los caracteres 2.600 y 4.800. Meter más contexto no lo arregla: el contexto ya cabe.</p>
+
+    <h3>Medir también tiene fallos</h3>
+    <ul>
+      <li><strong>El proxy del sandbox pone en fila las peticiones.</strong> El fetch de Node detrás de ese proxy reutiliza una sola conexión en cuanto el proceso ya ha hecho alguna. Las primeras ráfagas dieron 19 timeouts de 64 con 16 a la vez. Se repitieron cada una en un proceso nuevo, y las contaminadas quedan aparte en <code>results.warm-bursts.csv</code>. Por eso las curvas usan la latencia de la llamada de estimación, que va sola, y no la del turno entero.</li>
+      <li><strong>Las cachés dan 0 a propósito.</strong> El run va en proceso, sin caché semántica, y cada primer turno lleva una referencia única: si no, las repeticiones saldrían de la caché exacta y se mediría la caché.</li>
+      <li><strong>Cuatro repeticiones no bastan en todas las celdas.</strong> El ±10 % en la mediana se cumple en 9 de 20. <code>growing</code> sin adjunto pediría 267; llegar a ±10 % en todas costaba unos 20 USD y 35 h.</li>
+      <li><strong>Los costes no cuadran al 1 %.</strong> Los CSV suman 6,12 USD llamada a llamada, desde el <code>usage.cost</code> de cada respuesta. El panel de OpenRouter marca 5,70 USD para ese día. La diferencia va al revés de lo esperado, así que los costes del informe son una cota superior de lo facturado.</li>
+      <li><strong>El corte del adjunto no es el del enunciado.</strong> El enunciado habla de 60.000 caracteres y este repositorio corta en 20.000. No se cambió: se mide lo que hay.</li>
+    </ul>
+
+    <h3>Dónde pasaría a RAG</h3>
+    <p>El CAG no rompe por coste ni por latencia, sino por memoria, y en silencio. En dos sitios: un documento de más de unas pocas páginas cuyos requisitos tienen que llegar a la estimación, y una conversación de más de 6 turnos en la que un dato de los primeros tiene que seguir mandando. RAG no ayudará por meter más texto en el prompt, porque el texto ya cabe. Ayudará si pone el fragmento relevante delante del modelo. Esta campaña es la línea base con la que habrá que compararlo.</p>
+    <p class="soft">Todo está en <a href="https://github.com/rerades/ai-engineering-ts/tree/658f597/estimador-cag/evals/stress"><code>evals/stress/</code></a>: el runner, los escenarios, las métricas, los CSV, <code>REPORT.md</code> generado por <code>report.ts</code> y <code>READING.md</code> con la lectura.</p>
+
+    <h3>Compruébalo</h3>
+    <details><summary>Si la memoria guarda el 93 % de los hechos con 20 turnos, ¿por qué la sonda solo recupera el 61 %?</summary>
+      <p>Porque estar en el prompt no garantiza que el modelo lo use. El resumen y los metadatos van mezclados con instrucciones, ejemplos y seis turnos literales, y el modelo tira sobre todo de lo reciente. Por eso hacen falta dos métricas.</p></details>
+    <details><summary>¿Para qué sirve un brazo que esconde la memoria, si en producción nunca se usará?</summary>
+      <p>Para saber cuánto aporta. Sin él, el 61 % no dice si la memoria ayuda mucho o nada. Con él se ve que sin ella sería el 18 %.</p></details>
+    <details><summary>¿Por qué un <code>AsyncLocalStorage</code> y no una variable global con las llamadas del turno?</summary>
+      <p>Porque en una ráfaga hay varios turnos a la vez en el mismo proceso. Una variable compartida mezclaría las llamadas de unos y otros; el contexto asíncrono le da a cada turno su lista.</p></details>
+    <details><summary>Un adjunto de 100 KB añade unos 15.000 tokens. ¿Por qué el turno no tarda más?</summary>
+      <p>Porque leer la entrada es rápido y lo que cuesta es escribir: la latencia sigue a los tokens de salida, no a los de entrada. Lo que sí cambia con el adjunto es cuánto de él se usa, y es casi nada.</p></details>
+  </div>
+  <aside class="map" data-session="6"></aside>
+</div></section>
 </main>
 
 <script>
@@ -849,7 +957,7 @@ Sincronizar socios y cuotas con SAP Business One…
   // Mapa: piezas en el orden en que las recorre una petición. `from` es la sesión en que
   // aparecen y `until` la última en que siguen. Para una sesión nueva, añade aquí sus piezas.
   // Los enlaces apuntan al commit con el código de cada sesión. `todo` marca lo que aún no está construido.
-  const commitFor = (session) => (session >= 5 ? "9906e65" : session >= 4 ? "3c2a6d8" : "b2e489d");
+  const commitFor = (session) => (session >= 6 ? "658f597" : session >= 5 ? "9906e65" : session >= 4 ? "3c2a6d8" : "b2e489d");
   const codeUrl = (session, file, commit) => `https://github.com/rerades/ai-engineering-ts/blob/${commit ?? commitFor(session)}/estimador-cag/app/${file}`;
   const PIECES = [
     { name: "Transcripción", text: "La reunión con el cliente", from: 0, until: 2 },
@@ -877,6 +985,7 @@ Sincronizar socios y cuotas con SAP Business One…
     { name: "Resumidor", text: "Integra en el resumen los turnos que salen de la ventana sin ser anclas", file: "services/llm-service.ts", commit: "6993220", from: 5 },
     { name: "Critic", text: "Con la casilla ACB, otro LLM revisa el borrador y el Boss decide si se acepta, se repite o se cierra con salvedades", file: "services/boss.ts", commit: "957b62c", from: 5 },
     { name: "Log", text: "Tokens, coste y latencia", file: "services/llm-service.ts", from: 3 },
+    { name: "Observación del turno", text: "Cada llamada deja un CallRecord; el turno, un turn_observed en el log y en GET /sessions/{id}", file: "observe.ts", from: 6 },
     { name: "Estimación", text: "Tareas, horas y coste", from: 0 },
   ];
   for (const map of document.querySelectorAll(".map")) {
@@ -1027,6 +1136,25 @@ Sincronizar socios y cuotas con SAP Business One…
   };
   $("turns").addEventListener("input", drawWindow);
   drawWindow();
+
+  // Recall guardado y usado con 0 KB: curva 3 de evals/stress/REPORT.md (658f597), [N, guardado, usado]
+  const RECALL = {
+    "contradiction-anchored": [[1, 1, 1], [3, 0.5, 0.75], [6, 0.65, 0.95], [10, 0.69, 0.72], [20, 0.93, 0.57]],
+    "contradiction-plain": [[1, 1, 1], [3, 0.5, 0.25], [6, 0.7, 0.9], [10, 0.72, 0.84], [20, 0.93, 0.61]],
+    growing: [[1, 1, 1], [3, 1, 1], [6, 0.83, 0.96], [10, 0.9, 0.95], [20, 0.82, 0.66]],
+    pivot: [[1, 1, 1], [3, 0.63, 0.5], [6, 0.72, 0.78], [10, 0.86, 0.72], [20, 0.74, 0.47]],
+  };
+  const drawRecall = () => {
+    const bar = (label, value, className) => {
+      const fill = el("i", { className });
+      fill.style.width = `${value * 100}%`;
+      return el("div", { className: "bar wide" }, el("span", { textContent: label }), el("span", {}, fill), el("span", { textContent: `${Math.round(value * 100)} %` }));
+    };
+    $("recallBars").replaceChildren(...RECALL[$("recallScenario").value].flatMap(([n, stored, used]) =>
+      [bar(`N = ${n}, guardado`, stored, "stored"), bar(`N = ${n}, usado`, used, "")]));
+  };
+  $("recallScenario").addEventListener("change", drawRecall);
+  drawRecall();
 
   // Streaming
   const FIRST_MS = 1000, TOTAL_MS = 6000;
